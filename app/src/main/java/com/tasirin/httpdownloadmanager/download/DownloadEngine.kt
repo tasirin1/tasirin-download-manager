@@ -586,10 +586,17 @@ class DownloadEngine(appContext: Context) {
     fun hasWeakStoredCookies(): Boolean =
         weakCookieStorage || cookieDecryptFailure
 
-    /** Samakan StateFlow peringatan dengan keadaan simpanan saat ini. */
+    /** Samakan StateFlow peringatan dengan keadaan simpanan saat ini.
+     *  Latch kegagalan decrypt cookie ikut dinilai lewat
+     *  hasWeakStoredCookies (issue #3043): menilai weakCookieStorage
+     *  mentah membuat tulis ulang jar kosong saat init memadamkan
+     *  peringatan menetap sebelum pengguna sempat melihatnya. */
     private fun refreshWeakCredentialStorage() {
-        _weakCredentialStorage.value =
-            repository.hasWeakStoredCredentials() || weakCookieStorage
+        _weakCredentialStorage.value = weakCredentialWarning(
+            repository.hasWeakStoredCredentials(),
+            weakCookieStorage,
+            cookieDecryptFailure
+        )
     }
 
     // Progres segmen per item (indeks segmen -> byte): segmen menulis di sini
@@ -8500,6 +8507,18 @@ internal fun isFileShortOfTotal(actualLength: Long, total: Long): Boolean =
  *  dengan TTL fallback 7 hari memperpanjang umur sesi yang direbut
  *  sampai seminggu. Murni agar bisa di-unit-test. */
 internal fun shouldPersistCookie(maxAge: Long): Boolean = maxAge > 0
+
+/** Peringatan penyimpanan kredensial lemah (issue #3043): latch
+ *  kegagalan decrypt cookie ikut menyalakan peringatan walau blob
+ *  cookie kini sudah tertulis ulang sehat — cookie persistennya
+ *  tetap hilang dan pengguna wajib tahu. Murni agar bisa
+ *  di-unit-test; ekspektasi dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun weakCredentialWarning(
+    repositoryWeak: Boolean,
+    weakCookieStorage: Boolean,
+    cookieDecryptFailure: Boolean
+): Boolean = repositoryWeak || weakCookieStorage || cookieDecryptFailure
 
 /** Waktu kedaluwarsa absolut cookie dalam milidetik (issue #2444):
  *  [knownExpAt] yang sudah tercatat saat cookie dipasang/dimuat selalu

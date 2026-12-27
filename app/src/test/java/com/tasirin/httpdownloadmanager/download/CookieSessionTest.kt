@@ -231,4 +231,14 @@ class CookieSessionTest {
             jarCookieHeaderFor(cookies, "example.com", "https", "/app/x", httpsSet)
         )
     }
+
+    @Test
+    fun `peringatan kredensial lemah - latch decrypt cookie ikut menyalakan (issue 3043)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py).
+        assertTrue(weakCredentialWarning(false, false, true))
+        assertTrue(weakCredentialWarning(false, true, false))
+        assertTrue(weakCredentialWarning(true, false, false))
+        assertFalse(weakCredentialWarning(false, false, false))
+    }
 }
