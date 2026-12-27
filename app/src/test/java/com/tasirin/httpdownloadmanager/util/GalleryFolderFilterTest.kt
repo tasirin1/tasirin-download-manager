@@ -378,12 +378,23 @@ class GalleryFolderFilterTest {
             StoragePrefs.MAX_FOLDER_CONSUMER_ENTRIES,
             MediaLibrary.allowedFoldersFor(many, root).size
         )
-        val built = MediaLibrary.bangunSelectionFolder(
-            many, root, "relative_path"
+        // Prefilter SQL dilepas di atas plafon argumen aman
+        // (issue #3001): 256 folder primer = 1024 bind
+        // variable melewati batas SQLite lama 999 di API
+        // 29-30; saringan final yang menilai sebagai gantinya.
+        assertNull(
+            MediaLibrary.bangunSelectionFolder(
+                many, root, "relative_path"
+            )
         )
-        assertEquals(
-            StoragePrefs.MAX_FOLDER_CONSUMER_ENTRIES * 4,
-            built!!.second.size
+        val atCap = MediaLibrary.bangunSelectionFolder(
+            (0 until 225).map { "$root/F$it" }, root, "relative_path"
+        )
+        assertEquals(900, atCap!!.second.size)
+        assertNull(
+            MediaLibrary.bangunSelectionFolder(
+                (0 until 226).map { "$root/F$it" }, root, "relative_path"
+            )
         )
     }
 

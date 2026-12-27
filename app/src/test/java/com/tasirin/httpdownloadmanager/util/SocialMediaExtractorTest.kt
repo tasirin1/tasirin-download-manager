@@ -1447,6 +1447,63 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `pemindai linear extractor setara regex lama (issue 3000)`() {
+        // Ekspektasi dibuktikan port Python 1:1 terhadap regex
+        // lama (port-util-maraton9.py), termasuk awal https
+        // rapat yang dulu memindai ulang jendela per awal gagal.
+        assertEquals(
+            listOf("https://cdn.x/v.mp4?tok=1", "https://a.b/c.m3u8"),
+            SocialMediaExtractor.scanGenericMediaUrls(
+                "<a href=\"https://cdn.x/v.mp4?tok=1\">x</a> " +
+                    "https://a.b/c.m3u8 y", 99
+            )
+        )
+        assertEquals(
+            emptyList<String>(),
+            SocialMediaExtractor.scanGenericMediaUrls(
+                "https://".repeat(20000), 99
+            )
+        )
+        assertEquals(
+            1,
+            SocialMediaExtractor.scanGenericMediaUrls(
+                "https://".repeat(200) + "x.mp4", 99
+            ).size
+        )
+        assertEquals(
+            listOf(
+                "https://scontent.cdninstagram.com/v/x.jpg?oh=1",
+                "https://scontent.fbcdn.net/y.png"
+            ),
+            SocialMediaExtractor.scanIgImageUrls(
+                "\"https://scontent.cdninstagram.com/v/x.jpg?oh=1\" " +
+                    "\"https://scontent.fbcdn.net/y.png\""
+            )
+        )
+        assertEquals(
+            emptyList<String>(),
+            SocialMediaExtractor.scanIgImageUrls("https://".repeat(20000))
+        )
+        // Kemunculan player response tak sah pertama dilewati,
+        // kurung di dalam string dihormati, marker berulang
+        // tanpa penutup berhenti linear dengan null.
+        assertEquals(
+            "{\"a\":{\"b\":\"} \"}}".replace("} ", "}"),
+            SocialMediaExtractor.extractBalancedPlayerResponse(
+                "ytInitialPlayerResponseFoo = {\"x\":1}; " +
+                    "ytInitialPlayerResponse = " +
+                    "{\"a\":{\"b\":\"} \"}}; var z".replace("} ", "}")
+            )
+        )
+        assertEquals(
+            null,
+            SocialMediaExtractor.extractBalancedPlayerResponse(
+                "ytInitialPlayerResponse = {".repeat(5000)
+            )
+        )
+    }
+
+    @Test
     fun `extractAllDisplayUrlsFromPage - plafon konstruksi dan ID konteks (issue 2603)`() {
         // Ratusan URL distinct: hasil tetap 20 pertama; ID konteks
         // yang muncul sesudah plafon distinct tetap diterima.
@@ -1788,6 +1845,40 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.driveConfirmFormBlocks(
                 "<form action=\"https://a/b\">" + "x".repeat(20000) +
                     "</form><form action=\"https://c/d\">ok</form>"
+            )
+        )
+    }
+
+    @Test
+    fun `driveConfirmFormBlocks - form palsu tak menghabiskan plafon (issue 3003)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (port-util-maraton9.py).
+        val good = "<form action=\"https://drive.usercontent.google.com/download\">" +
+            "<input name=\"id\" value=\"1\"></form>"
+        assertEquals(
+            "https://drive.usercontent.google.com/download",
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<!-- <form --> ".repeat(64) + good
+            ).first().first
+        )
+        assertEquals(
+            "https://drive.usercontent.google.com/download",
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<script>var x='<form action=\"https://evil/\">';</script>"
+                    .repeat(64) + good
+            ).first().first
+        )
+        assertEquals(
+            "https://drive.usercontent.google.com/download",
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<div title=\"<form action=x>\"></div>".repeat(64) + good
+            ).first().first
+        )
+        assertEquals(
+            emptyList<Pair<String, String>>(),
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<formx action=\"https://drive.usercontent.google.com/download\">" +
+                    "</formx>"
             )
         )
     }
@@ -2275,6 +2366,21 @@ class SocialMediaExtractorTest {
             listOf("a=\"x", "b=c"),
             SocialMediaExtractor.splitResultCookiePairs("a=\"x; b=c")
         )
+        // Issue #3004 (port-util-maraton9.py): spasi di
+        // sekitar '=' pasangan berikutnya tetap batas, jadi
+        // pasangan b tak tertelan nilai a.
+        assertEquals(
+            listOf("a=\"x", "b= \"y\"", "c=d"),
+            SocialMediaExtractor.splitResultCookiePairs(
+                "a=\"x; b= \"y\"; c=d"
+            )
+        )
+        assertEquals(
+            listOf("a=\"x", "b = \"y\"", "c=d"),
+            SocialMediaExtractor.splitResultCookiePairs(
+                "a=\"x; b = \"y\"; c=d"
+            )
+        )
         assertEquals(
             "a=\"x;y\"; b=2",
             SocialMediaExtractor.mergeCookiePairs("a=\"x;y\"", "b=2")
@@ -2647,6 +2753,16 @@ class SocialMediaExtractorTest {
             .isDotlessLocalCookieDomain("nas", "other.local"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("tanpa-sama-dengan"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("=tanpa-nama"))
+        // Issue #3004: nilai Set-Cookie berkutip berisi ';'
+        // tak terpotong dan atribut sesudahnya tetap terbaca;
+        // nama bukan token ditolak.
+        val quoted = SocialMediaExtractor.parseExtractSetCookie(
+            "a=\"x;y\"; Path=/admin; Secure"
+        )
+        assertEquals("\"x;y\"", quoted?.value)
+        assertEquals("/admin", quoted?.path)
+        assertEquals(true, quoted?.secure)
+        assertNull(SocialMediaExtractor.parseExtractSetCookie("a b=c"))
     }
 
     @Test
@@ -4105,6 +4221,32 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.extractJarDeleteKeys(
                 listOf(dl, root, watch), "session", "a.example",
                 null, "/"
+            )
+        )
+        // Issue #3005 (port-util-maraton9.py): tanpa atribut
+        // Path, path efektif adalah default-path permintaan.
+        assertEquals(
+            "/admin",
+            SocialMediaExtractor.effectiveExtractCookiePath(
+                null, "/admin/login"
+            )
+        )
+        assertEquals(
+            "/",
+            SocialMediaExtractor.effectiveExtractCookiePath(
+                null, "/login"
+            )
+        )
+        assertEquals(
+            "/a/b",
+            SocialMediaExtractor.effectiveExtractCookiePath(
+                null, "/a/b/c"
+            )
+        )
+        assertEquals(
+            "/x",
+            SocialMediaExtractor.effectiveExtractCookiePath(
+                "/x", "/admin/login"
             )
         )
     }

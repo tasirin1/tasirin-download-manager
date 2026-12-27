@@ -181,10 +181,14 @@ object Crypto {
     // pengguna hanya melihat 401 generik berulang. Flag TIDAK
     // lagi lengket seumur proses (issue #2962): yang dicatat
     // hash payload yang gagal, dan hasDecryptFailureAmong
-    // memangkasnya terhadap payload yang MASIH tersimpan —
+    // menilainya terhadap payload yang MASIH tersimpan —
     // blob dihapus/dimasukkan ulang dalam proses yang sama
-    // membersihkan peringatan tanpa restart, blob gagal yang
-    // dipertahankan verbatim tetap memperingatkan.
+    // membersihkan peringatan item tanpa restart, blob gagal
+    // yang dipertahankan verbatim tetap memperingatkan.
+    // Query itu TIDAK destruktif (issue #2999): pemangkasan
+    // ke subset satu pemanggil dulu menghapus catatan blob
+    // cookie persisten yang gagal decrypt, sehingga
+    // peringatan cookie tak pernah menyala.
     @Volatile var decryptFailureFound: Boolean = false
         private set
 
@@ -217,16 +221,19 @@ object Crypto {
     }
 
     /** True bila ada kegagalan decrypt yang payload-nya masih
-     *  termasuk [storedPayloads] (issue #2962); kegagalan yang
-     *  payload-nya sudah tak tersimpan dipangkas dan flag
-     *  mengikuti nilai tersimpan terbaru. */
+     *  termasuk [storedPayloads] (issue #2962). Query murni
+     *  tanpa efek samping (issue #2999): himpunan global tak
+     *  dipangkas ke subset pemanggil, karena payload gagal
+     *  milik jalur lain (blob cookie persisten) tak ada di
+     *  subset kredensial item dan catatannya wajib bertahan
+     *  untuk peringatan jalur itu. Flag global tetap berarti
+     *  "pernah ada kegagalan dalam proses ini". */
     fun hasDecryptFailureAmong(storedPayloads: Collection<String>): Boolean {
         val storedHashes = storedPayloads.mapTo(HashSet()) { decryptFailureHash(it) }
         synchronized(decryptFailureLock) {
-            val kept = pruneDecryptFailures(decryptFailureHashes, storedHashes)
-            decryptFailureHashes.retainAll(kept)
-            decryptFailureFound = decryptFailureHashes.isNotEmpty()
-            return decryptFailureFound
+            return pruneDecryptFailures(
+                decryptFailureHashes, storedHashes
+            ).isNotEmpty()
         }
     }
 

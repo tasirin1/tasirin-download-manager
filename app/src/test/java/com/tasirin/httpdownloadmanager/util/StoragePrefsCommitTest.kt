@@ -689,6 +689,22 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `klaim berkas hilang dibuang sebelum klaim hidup (issue 3009)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (port-util-maraton9.py).
+        assertEquals(
+            listOf("/ada|1", "uri|3"),
+            dropMissingFileClaimEntries(
+                listOf("/ada|1", "/hilang|2", "uri|3"), 2
+            ) { it == "/ada" }
+        )
+        assertEquals(
+            listOf("/hilang|2"),
+            dropMissingFileClaimEntries(listOf("/hilang|2"), 2) { false }
+        )
+    }
+
+    @Test
     fun `lupa batch sapuan hanya membuang entri snapshot persis`() {
         // Issue #2813, ekspektasi port-storage-maraton6.py: klaim
         // baru senama selama sapuan ber-cap waktu beda, selamat.

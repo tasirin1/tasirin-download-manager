@@ -15,6 +15,10 @@ class PinUtilTest {
         // walau PIN-nya benar — instalasi lama wajib menyetel ulang PIN.
         val modern = PinHash.hash("123456")
         assertTrue(StoragePrefs.verifyStoredPin(modern, "123456"))
+        // Spasi tepi tempelan di-trim sejajar setServerPin
+        // (issue #3007).
+        assertTrue(StoragePrefs.verifyStoredPin(modern, " 123456 "))
+        assertFalse(StoragePrefs.verifyStoredPin(modern, " 123457 "))
         assertFalse(StoragePrefs.verifyStoredPin(modern, "123457"))
         // Warisan: hash SHA-256 polos dan plaintext lama sama-sama
         // ditolak — dulu keduanya terverifikasi (tes ini menguncinya).

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
+import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -302,11 +303,10 @@ object StoragePrefs {
     /** Folder ekstra (issue #2016): baca lewat cleanFolderList supaya
      *  duplikat warisan sembuh saat dibaca, sama seperti galeri. */
     fun getExtraFolders(context: Context): List<String> =
-        prefs(context)
-            .safeString(KEY_EXTRA_FOLDERS, null)
-            ?.split("\n")
-            ?.let { cleanFolderList(it, Int.MAX_VALUE) }
-            .orEmpty()
+        cachedCleanFolderList(
+            KEY_EXTRA_FOLDERS,
+            prefs(context).safeString(KEY_EXTRA_FOLDERS, null)
+        )
 
     /** Pola ID volume FAT/exFAT (issue #2016): segmen volume sekunder
      *  berbentuk 4 heksa-dash-4 heksa, mis. "6EC3-C749". */
@@ -351,44 +351,71 @@ object StoragePrefs {
     internal fun cleanFolderList(
         folders: List<String>,
         cap: Int = Int.MAX_VALUE
-    ): List<String> =
-        folders.map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .filterNot { it.contains('\n') || it.contains('\r') }
-            // Entri relatif warisan dibuang (issue #2817):
-            // File("Download") relatif terhadap direktori kerja
-            // proses, bukan folder pengguna mana pun.
-            .filter { it.startsWith("/") }
-            // Normalkan bentuk path (issue #2756): garis miring
-            // ekor, alias primer (/sdcard vs /storage/emulated/0),
-            // dan segmen .// dulu lolos sebagai entri berbeda
-            // sehingga folder yang sama tersimpan ganda, dipindai
-            // dan diprobe dua kali. Segmen ".." TIDAK diselesaikan
-            // leksikal (issue #2817): sesudah komponen symlink,
-            // "link/../Download" menunjuk folder saudara target
-            // tautan, bukan "Download" leksikal -- entri ber-..
-            // dipertahankan apa adanya agar OS yang
-            // menyelesaikannya menembus symlink dengan benar.
-            .map {
-                if (it.split('/').any { seg -> seg == ".." }) {
-                    it.trimEnd('/').ifEmpty { "/" }
+    ): List<String> {
+        // Berhenti dini saat plafon tercapai (issue #3008):
+        // rantai map/filter/distinct/take lama membersihkan
+        // SELURUH daftar warisan raksasa sebelum take, walau
+        // pemanggil hanya butuh cap entri pertama. Semantik
+        // per entri sama persis, dibuktikan port Python 1:1.
+        if (cap <= 0) return emptyList()
+        val out = ArrayList<String>()
+        val seen = HashSet<String>()
+        for (raw in folders) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.contains('\n') ||
+                trimmed.contains('\r')
+            ) continue
+            // Entri relatif warisan dibuang (issue #2817).
+            if (!trimmed.startsWith("/")) continue
+            // Normalkan bentuk path (issue #2756); segmen ".."
+            // tak diselesaikan leksikal (issue #2817).
+            val canonical =
+                if (trimmed.split('/').any { seg -> seg == ".." }) {
+                    trimmed.trimEnd('/').ifEmpty { "/" }
                 } else {
-                    VolumePaths.canonicalGrantPath(it)
+                    VolumePaths.canonicalGrantPath(trimmed)
                 }
+            // Plafon panjang sesudah kanonikalisasi (#2899).
+            if (canonical.length > MAX_FOLDER_PATH_CHARS) continue
+            // Entri akar-lewat-.. dibuang (issue #2958).
+            if (folderEntryTooBroad(canonical)) continue
+            if (seen.add(folderDedupeKey(canonical))) {
+                out += canonical
+                if (out.size >= cap) break
             }
-            // Plafon panjang dinilai SESUDAH kanonikalisasi
-            // (issue #2899): path mentah >4096 yang bentuk
-            // kanoniknya pendek tak lagi dibuang.
-            .filter { it.length <= MAX_FOLDER_PATH_CHARS }
-            // Entri akar-lewat-.. dibuang (issue #2958):
-            // /storage/emulated/0/.. dan /../Download dulu
-            // lolos karena saringan akar hanya membuang entri
-            // yang semua segmennya kosong/.. -- konsumen yang
-            // menyelesaikannya mendapat folder jauh lebih
-            // lebar dari yang tertulis.
-            .filterNot { folderEntryTooBroad(it) }
-            .distinctBy { folderDedupeKey(it) }
-            .take(cap)
+        }
+        return out
+    }
+
+    // Cache hasil pembersihan daftar folder per kunci prefs
+    // (issue #3008): getter tanpa plafon wajib utuh bagi
+    // inventaris hibah dan pelestarian overflow, tetapi
+    // membersihkan ulang daftar warisan raksasa (split, trim,
+    // kanonikalisasi, dedupe per entri) pada tiap panggilan
+    // getter yang berjumlah belasan titik adalah kerja
+    // berulang murni selama nilai mentah tak berubah. Kunci
+    // cache adalah nilai mentah persisnya; salinan daftar
+    // dikembalikan agar pemanggil tak mengubah cache.
+    private val folderListCache =
+        mutableMapOf<String, Pair<String?, List<String>>>()
+
+    private fun cachedCleanFolderList(
+        key: String,
+        raw: String?
+    ): List<String> {
+        synchronized(prefsLock) {
+            folderListCache[key]?.let { (cachedRaw, cached) ->
+                if (cachedRaw == raw) return ArrayList(cached)
+            }
+        }
+        val cleaned = cleanFolderList(
+            raw?.split("\n").orEmpty(), Int.MAX_VALUE
+        )
+        synchronized(prefsLock) {
+            folderListCache[key] = raw to cleaned
+        }
+        return ArrayList(cleaned)
+    }
 
 
     /** Entri folder terlalu lebar sesudah segmen ".."
@@ -460,16 +487,16 @@ object StoragePrefs {
      *  (issue #2887): tak tampil di UI, wajib diberitahukan
      *  dan dilestarikan saat Simpan. */
     fun getExtraFoldersOverflow(context: Context): List<String> =
-        cleanFolderList(
-            storedFolderEntries(context, KEY_EXTRA_FOLDERS),
-            Int.MAX_VALUE
+        cachedCleanFolderList(
+            KEY_EXTRA_FOLDERS,
+            prefs(context).safeString(KEY_EXTRA_FOLDERS, null)
         ).drop(MAX_FOLDER_ROWS)
 
     /** Overflow folder Galeri warisan, sejajar Extra. */
     fun getGalleryFoldersOverflow(context: Context): List<String> =
-        cleanFolderList(
-            storedFolderEntries(context, KEY_GALLERY_FOLDERS),
-            Int.MAX_VALUE
+        cachedCleanFolderList(
+            KEY_GALLERY_FOLDERS,
+            prefs(context).safeString(KEY_GALLERY_FOLDERS, null)
         ).drop(MAX_FOLDER_ROWS)
     /** Kunci dedupe daftar folder (issue #2899): alias primer
      *  dinormalkan TANPA menyelesaikan ".." leksikal, jadi
@@ -644,7 +671,11 @@ object StoragePrefs {
      *  ulang PIN di Settings (PIN baru minimal 6 digit). */
     internal fun verifyStoredPin(stored: String, pin: String): Boolean {
         if (!PinHash.isModern(stored)) return false
-        return PinHash.verify(pin, stored)
+        // Trim yang sama dengan setServerPin (issue #3007):
+        // PIN yang disetel dari tempelan ber-spasi tepi
+        // tersimpan ter-trim, jadi login dengan tempelan
+        // yang sama persis wajib diterima.
+        return PinHash.verify(pin.trim(), stored)
     }
 
     /** Nilai kredensial tersimpan; cukup untuk cek ada/tidaknya PIN. */
@@ -669,7 +700,9 @@ object StoragePrefs {
     fun pinMatches(context: Context, pin: String): Boolean {
         val stored = getServerPin(context) ?: return false
         if (!PinHash.isModern(stored)) return false
-        if (!PinHash.verify(pin, stored)) return false
+        // Trim sejajar setServerPin (issue #3007).
+        val cleanPin = pin.trim()
+        if (!PinHash.verify(cleanPin, stored)) return false
         // Rehash naik-kelas (issue #1799): hash sah ber-iterasi di
         // bawah standar kini ditulis ulang pada standar kini selagi
         // PIN plaintext-nya sedang terverifikasi di tangan — tanpa
@@ -680,7 +713,7 @@ object StoragePrefs {
         // login berhasil. Gagal tulis tak menggagalkan login sah.
         if (PinHash.needsRehash(stored)) {
             runCatching {
-                prefs(context).edit { putString(KEY_SERVER_PIN, PinHash.hash(pin)) }
+                prefs(context).edit { putString(KEY_SERVER_PIN, PinHash.hash(cleanPin)) }
             }
         }
         return true
@@ -1305,10 +1338,10 @@ object StoragePrefs {
      *  (tersimpan sebelum #1933, termasuk varian kapital di volume
      *  FAT/exFAT) sembuh saat dibaca, tanpa menunggu Simpan berikutnya. */
     fun getGalleryFolders(context: Context): List<String> =
-        prefs(context).safeString(KEY_GALLERY_FOLDERS, null)
-            ?.split("\n")
-            ?.let { cleanFolderList(it, Int.MAX_VALUE) }
-            ?: emptyList()
+        cachedCleanFolderList(
+            KEY_GALLERY_FOLDERS,
+            prefs(context).safeString(KEY_GALLERY_FOLDERS, null)
+        )
 
     fun setGalleryFolders(context: Context, folders: List<String>) {
         prefs(context).edit {
@@ -1621,6 +1654,20 @@ object StoragePrefs {
                 return@synchronized KEY_EXTERNAL_STAGING_CLAIMS !in dirtyClaimKeys
             }
             var kept = existing.filterNot { stagingClaimKey(it) == key }
+            if (kept.size >=
+                MAX_EXTERNAL_STAGING_CLAIMS * CLAIM_HARD_CAP_MULTIPLIER
+            ) {
+                // Klaim atas berkas yang sudah hilang dibuang
+                // lebih dulu (issue #3009): plafon keras dulu
+                // mengorbankan klaim tertua yang berkasnya
+                // masih ada, membuatnya yatim permanen, padahal
+                // klaim mati bisa dibuang tanpa risiko.
+                kept = dropMissingFileClaimEntries(
+                    kept,
+                    MAX_EXTERNAL_STAGING_CLAIMS *
+                        CLAIM_HARD_CAP_MULTIPLIER
+                ) { File(it).exists() }
+            }
             if (kept.size >= MAX_EXTERNAL_STAGING_CLAIMS) {
                 // Pangkas HANYA entri basi (issue #1778): takeLast lama
                 // membuang klaim SEGAR diam-diam saat daftar penuh —
@@ -1886,6 +1933,23 @@ internal fun pruneStaleClaimEntries(
  *  sebelumnya membuatnya berperingkat tertinggi dan
  *  sekelompoknya mengusir klaim aktif sungguhan di plafon).
  *  Murni; ekspektasi dibuktikan port Python 1:1. */
+/** Buang entri klaim berkas polos yang berkasnya sudah
+ *  hilang, hanya saat daftar melewati plafon keras (issue
+ *  #3009, murni): kunci URI SAF dan entri di bawah plafon
+ *  utuh, jadi klaim hidup tak dikorbankan selama klaim mati
+ *  masih bisa dibuang. */
+internal fun dropMissingFileClaimEntries(
+    entries: List<String>,
+    hardCap: Int,
+    fileExists: (String) -> Boolean
+): List<String> {
+    if (entries.size <= hardCap) return entries
+    return entries.filter { entry ->
+        val key = entry.substringBeforeLast('|', entry)
+        !key.startsWith("/") || fileExists(key)
+    }
+}
+
 internal fun capClaimEntries(
     entries: List<String>,
     hardCap: Int,

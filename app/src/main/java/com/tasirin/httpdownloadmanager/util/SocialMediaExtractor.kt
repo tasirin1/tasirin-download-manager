@@ -178,15 +178,16 @@ object SocialMediaExtractor {
     // setara untuk halaman realistis.
     private val IG_IMG_URL_RE =
         Regex("https?://[^\"]{0,2000}scontent[^\"]{0,2000}cdninstagram\\.com[^\"]{0,2000}\\.(?:jpg|jpeg|png|webp)[^\"]{0,2000}")
-    private val IG_IMG_URL_FALLBACK_RE =
-        Regex("https?://[^\"]{0,2000}scontent[^\"]{0,2000}\\.(?:jpg|jpeg|png|webp)[^\"]{0,2000}")
+    // Pola cadangan scontent tanpa cdninstagram kini dipindai
+    // linear scanIgImageUrls (issue #3000), bukan regex.
     private val IG_FILE_ID_RE = Regex("/(\\d+_\\d+_\\d+)_[a-z0-9]+\\.(?:jpg|jpeg|png|webp)")
     private val IG_SIZE_MARKER_RE = Regex("""s(\d+)x(\d+)""")
     private val IG_VIDEO_URL_RE = Regex("\"url\"\\s{0,64}:\\s{0,64}\"(https?://[^\"]{1,2048}?\\.mp4[^\"]{0,2048})\"")
     private val IG_CONTEXT_OR_TOKEN_RE = Regex("contextJSON\\s{0,64}=\\s{0,64}\"|\"token\"\\s{0,64}:\\s{0,64}\"")
-    private val YT_PLAYER_RESP_RE =
-        Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});\s*(?:var\s|</script)""")
-    private val YT_PLAYER_RESP_LAX_RE = Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});""")
+    // Regex cadangan player response dihapus (issue #3000):
+    // pola malasnya kuadratik pada marker berulang tanpa
+    // penutup; extractBalancedPlayerResponse kini menilai
+    // kemunculan berikutnya secara linear.
     // Plafon tangkapan visitorData (issue #2605): nilai sah
     // base64-ish puluhan karakter; tangkapan tak terbatas
     // mengizinkan backslash/CR/LF menyuntik JSON body youtubei
@@ -221,44 +222,213 @@ object SocialMediaExtractor {
         }
         return null
     }
+    /** Pindai URL media generik mp4/m3u8 satu lintasan linear
+     *  (issue #3000): regex lama mencoba ulang dari tiap awal
+     *  https rapat dan memindai jendela 512 char per awal gagal,
+     *  sehingga body 16 MB tanpa match membakar belasan detik
+     *  CPU yang tak bisa dibatalkan coroutine. Antrean awal
+     *  skema hanya menahan jendela 520 char terakhir. Semantik
+     *  sama dengan regex lama (skema + 1..512 char non-pembatas
+     *  + ekstensi + ekor <=2048), dibuktikan port Python 1:1
+     *  terhadap regex itu. Murni. */
+    internal fun scanGenericMediaUrls(
+        html: String,
+        limit: Int
+    ): List<String> {
+        val out = ArrayList<String>()
+        val https = ArrayDeque<Int>()
+        var i = 0
+        val n = html.length
+        while (i < n && out.size < limit) {
+            while (https.isNotEmpty() && i - https.first() > 520) {
+                https.removeFirst()
+            }
+            val c = html[i]
+            when {
+                c.isWhitespace() || c == '"' || c == '\'' ||
+                    c == '<' || c == '>' -> {
+                    https.clear()
+                    i++
+                }
+                c == 'h' && (html.startsWith("https://", i) ||
+                    html.startsWith("http://", i)) -> {
+                    https.addLast(i)
+                    i++
+                }
+                c == '.' && https.isNotEmpty() -> {
+                    val extLen = when {
+                        html.startsWith(".mp4", i) -> 4
+                        html.startsWith(".m3u8", i) -> 5
+                        else -> 0
+                    }
+                    var best = -1
+                    if (extLen > 0) {
+                        for (h in https) {
+                            val schemeLen =
+                                if (html.startsWith("https://", h)) 8 else 7
+                            if (i - (h + schemeLen) in 1..512) {
+                                best = h
+                                break
+                            }
+                        }
+                    }
+                    if (best >= 0) {
+                        var end = i + extLen
+                        val cap = minOf(n, end + 2048)
+                        while (end < cap && !html[end].isWhitespace() &&
+                            html[end] != '"' && html[end] != '\'' &&
+                            html[end] != '<' && html[end] != '>'
+                        ) end++
+                        out += html.substring(best, end)
+                        https.clear()
+                        i = end
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
+        return out
+    }
+
+    /** Pindai URL gambar scontent satu lintasan linear
+     *  (issue #3000, pola scanGenericMediaUrls): segmen regex
+     *  lama dibatasi 2000 per potong tetapi awal https rapat
+     *  tetap mengulang pindai jendelanya. Antrean awal skema
+     *  dan scontent hanya menahan jendela yang masih mungkin
+     *  cocok. Semantik sama (skema + <=2000 + scontent +
+     *  <=2000 + ekstensi gambar + ekor <=2000, tak menyeberang
+     *  kutip), dibuktikan port Python 1:1 terhadap regex lama.
+     *  Murni. */
+    internal fun scanIgImageUrls(
+        html: String,
+        limit: Int = 2000
+    ): List<String> {
+        val out = ArrayList<String>()
+        val https = ArrayDeque<Int>()
+        val scontents = ArrayDeque<Int>()
+        var i = 0
+        val n = html.length
+        while (i < n && out.size < limit) {
+            while (https.isNotEmpty() && i - https.first() > 4016) {
+                https.removeFirst()
+            }
+            while (scontents.isNotEmpty() &&
+                i - scontents.first() > 2008
+            ) {
+                scontents.removeFirst()
+            }
+            val c = html[i]
+            when {
+                c == '"' -> {
+                    https.clear()
+                    scontents.clear()
+                    i++
+                }
+                c == 'h' && (html.startsWith("https://", i) ||
+                    html.startsWith("http://", i)) -> {
+                    https.addLast(i)
+                    i++
+                }
+                c == 's' && https.isNotEmpty() &&
+                    html.startsWith("scontent", i) -> {
+                    scontents.addLast(i)
+                    i++
+                }
+                c == '.' && scontents.isNotEmpty() -> {
+                    val extLen = when {
+                        html.startsWith(".jpg", i) -> 4
+                        html.startsWith(".jpeg", i) -> 5
+                        html.startsWith(".png", i) -> 4
+                        html.startsWith(".webp", i) -> 5
+                        else -> 0
+                    }
+                    var best = -1
+                    if (extLen > 0) {
+                        for (h in https) {
+                            val schemeLen =
+                                if (html.startsWith("https://", h)) 8 else 7
+                            val lo = maxOf(h + 1, i - 2008)
+                            val hi = h + schemeLen + 2000
+                            if (scontents.any { it in lo..hi }) {
+                                best = h
+                                break
+                            }
+                        }
+                    }
+                    if (best >= 0) {
+                        var end = i + extLen
+                        val cap = minOf(n, end + 2000)
+                        while (end < cap && html[end] != '"') end++
+                        out += html.substring(best, end)
+                        https.clear()
+                        scontents.clear()
+                        i = end
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
+        return out
+    }
+
     /** Ambil objek JSON `ytInitialPlayerResponse` dengan pencocokan kurung
      *  seimbang (hormati string '"..."' dan escape): regex malas berhenti di
      *  kurung tutup pertama sehingga JSON bersarang selalu terpotong. Murni. */
     internal fun extractBalancedPlayerResponse(pageHtml: String): String? {
+        // Kemunculan berikutnya dinilai bila yang pertama bukan
+        // penugasan sah (issue #3000): regex cadangan lama yang
+        // menangani kasus itu kuadratik pada marker berulang
+        // tanpa penutup. Percobaan diplafon 64 dan pemindaian
+        // kurung yang mencapai EOF tak seimbang berhenti di
+        // situ, jadi kerja total tetap linear terhadap halaman.
         val key = "ytInitialPlayerResponse"
-        val keyIdx = pageHtml.indexOf(key)
-        if (keyIdx < 0) return null
-        // Jangan cocok prefix identifier lebih panjang (mis. ...ResponseFoo):
-        // pasangan regex di bawah yang menangani kasus ambigu ini.
-        val afterKey = keyIdx + key.length
-        if (afterKey < pageHtml.length) {
-            val c = pageHtml[afterKey]
-            if (c.isLetterOrDigit() || c == '_' || c == '$') return null
-        }
-        val eqIdx = pageHtml.indexOf('=', keyIdx + key.length)
-        if (eqIdx < 0) return null
-        var i = eqIdx + 1
-        while (i < pageHtml.length && pageHtml[i].isWhitespace()) i++
-        if (i >= pageHtml.length || pageHtml[i] != '{') return null
-        var depth = 0
-        var inString = false
-        var escaped = false
-        val start = i
-        while (i < pageHtml.length) {
-            val c = pageHtml[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (c == '\\') escaped = true
-                else if (c == '"') inString = false
-            } else {
-                if (c == '"') inString = true
-                else if (c == '{') depth++
-                else if (c == '}') {
-                    depth--
-                    if (depth == 0) return pageHtml.substring(start, i + 1)
-                }
+        var pos = 0
+        var attempts = 0
+        while (attempts < 64) {
+            val keyIdx = pageHtml.indexOf(key, pos)
+            if (keyIdx < 0) return null
+            attempts++
+            val afterKey = keyIdx + key.length
+            pos = afterKey
+            // Jangan cocok prefix identifier lebih panjang
+            // (mis. ...ResponseFoo).
+            if (afterKey < pageHtml.length) {
+                val c = pageHtml[afterKey]
+                if (c.isLetterOrDigit() || c == '_' || c == '$') continue
             }
+            var i = afterKey
+            while (i < pageHtml.length && pageHtml[i].isWhitespace()) i++
+            if (i >= pageHtml.length || pageHtml[i] != '=') continue
             i++
+            while (i < pageHtml.length && pageHtml[i].isWhitespace()) i++
+            if (i >= pageHtml.length || pageHtml[i] != '{') continue
+            var depth = 0
+            var inString = false
+            var escaped = false
+            val start = i
+            while (i < pageHtml.length) {
+                val c = pageHtml[i]
+                if (inString) {
+                    if (escaped) escaped = false
+                    else if (c == '\\') escaped = true
+                    else if (c == '"') inString = false
+                } else {
+                    if (c == '"') inString = true
+                    else if (c == '{') depth++
+                    else if (c == '}') {
+                        depth--
+                        if (depth == 0) {
+                            return pageHtml.substring(start, i + 1)
+                        }
+                    }
+                }
+                i++
+            }
+            return null
         }
         return null
     }
@@ -305,7 +475,8 @@ object SocialMediaExtractor {
     private val HH_JWPLAYER_RE = Regex("""(?:file|src|source)\s{0,64}:\s{0,64}["'](https?://[^"']{1,2048}?\.(?:mp4|m3u8)[^"']{0,2048})["']""")
     private val HH_TWITTER_STREAM_RE = Regex("""<meta[^><]{1,1024}(?:name|property)\s{0,64}=\s{0,64}["']twitter:player:stream["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
     private val HH_PRELOAD_RE = Regex("""<link[^><]{1,1024}href\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048}?\.(?:mp4|m3u8)[^"']{0,2048})["']""")
-    private val HH_GENERIC_MEDIA_RE = Regex("""https?://[^\s"'<>]{1,512}?\.(?:mp4|m3u8)[^\s"'<>]{0,2048}""")
+    // URL media generik kini dipindai linear
+    // scanGenericMediaUrls (issue #3000), bukan regex.
     private val SANITIZE_BAD_CHARS_RE = Regex("[^A-Za-z0-9_\\-. ]")
     private val SANITIZE_WS_RE = Regex("\\s+")
 
@@ -518,9 +689,18 @@ object SocialMediaExtractor {
                         text[k] != '=' && text[k] != ';' &&
                         text[k] != '"' && !text[k].isWhitespace()
                     ) k++
-                    if (k > j && k < text.length && text[k] == '=') {
-                        var m = k + 1
-                        while (m < text.length && text[m] == '=') m++
+                    // Spasi di sekitar '=' batas pasangan tetap
+                    // batas (issue #3004): b= "y" dan b = "y"
+                    // dulu tak dikenali, jadi kutip pembuka nilai
+                    // b dinilai penutup nilai a dan pasangan b
+                    // tertelan utuh ke nilai a.
+                    var eq = k
+                    while (eq < text.length && text[eq] == ' ') eq++
+                    if (k > j && eq < text.length && text[eq] == '=') {
+                        var m = eq + 1
+                        while (m < text.length &&
+                            (text[m] == '=' || text[m] == ' ')
+                        ) m++
                         if (m < text.length && text[m] == '"') {
                             return false
                         }
@@ -2228,13 +2408,11 @@ object SocialMediaExtractor {
         // seri mempertahankan kemunculan pertama.
         val primary = linkedMapOf<String, String>()
         val fallback = linkedMapOf<String, String>()
-        var examined = 0
-        for (match in IG_IMG_URL_FALLBACK_RE.findAll(html)) {
-            if (++examined > 2000) break
-            val raw = unescapePlayer(match.value)
+        for (match in scanIgImageUrls(html)) {
+            val raw = unescapePlayer(match)
             if (!raw.startsWith("http") || !isExtractRedirectAllowed(raw) ||
                 raw.contains("/t51.2885-")) continue
-            val bucket = if (IG_IMG_URL_RE.containsMatchIn(match.value)) {
+            val bucket = if (IG_IMG_URL_RE.containsMatchIn(match)) {
                 primary
             } else {
                 fallback
@@ -2540,12 +2718,11 @@ object SocialMediaExtractor {
         (EXTRACT_TOTAL_TIMEOUT_MS - elapsedMs - FALLBACK_ASSEMBLY_RESERVE_MS)
             .coerceIn(0L, FALLBACK_RACE_BUDGET_MS)
 
-    /** ytInitialPlayerResponse dari HTML halaman: ekstraksi seimbang
-     *  lebih dulu, lalu dua regex cadangan. Null bila tak ditemukan. */
+    /** ytInitialPlayerResponse dari HTML halaman lewat
+     *  ekstraksi kurung seimbang linear (issue #3000).
+     *  Null bila tak ditemukan. */
     private fun findPlayerResponseJson(pageHtml: String): String? =
         extractBalancedPlayerResponse(pageHtml)
-            ?: YT_PLAYER_RESP_RE.find(pageHtml)?.groupValues?.get(1)
-            ?: YT_PLAYER_RESP_LAX_RE.find(pageHtml)?.groupValues?.get(1)
 
     private fun extractYouTubeFromPage(
         url: String,
@@ -3849,11 +4026,11 @@ object SocialMediaExtractor {
         // TIDAK membawa cookie sesi.
         var fromGenericFallback = false
         if (found.isEmpty()) {
-            var genericExamined = 0
-            for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
+            for (url in scanGenericMediaUrls(
+                html, MAX_EXTRACT_CANDIDATES
+            )) {
                 if (found.size >= MAX_EXTRACT_CANDIDATES) break
-                if (++genericExamined > MAX_EXTRACT_CANDIDATES) break
-                addCandidate(m.value, 0)
+                addCandidate(url, 0)
             }
             fromGenericFallback = found.isNotEmpty()
         }
@@ -3963,11 +4140,11 @@ object SocialMediaExtractor {
             }
         }
         if (candidates.isEmpty()) {
-            var hhGenericExamined = 0
-            for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
+            for (url in scanGenericMediaUrls(
+                html, MAX_EXTRACT_CANDIDATES
+            )) {
                 if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
-                if (++hhGenericExamined > MAX_EXTRACT_CANDIDATES) break
-                addCandidate(m.value)
+                addCandidate(url)
             }
         }
         val seen = mutableSetOf<String>()
@@ -4374,50 +4551,103 @@ object SocialMediaExtractor {
     /** Blok form (action mentah, badan) dari HTML perantara Drive
      *  (issue #2941): pemindaian manual berurutan, bukan findAll
      *  regex blok yang kuadratik pada banyak "<form" tanpa
-     *  penutup. Plafon 64 PERCOBAAN form (termasuk yang gagal:
-     *  tanpa action, tag/badan kelewat besar) — bukan hanya
-     *  kecocokan — dan tiap percobaan berplafon tag 8.192 char +
-     *  jendela badan 16.384 char, jadi kerja total tetap walau
-     *  HTML 16 MB. Badan berhenti di "</form>" pertama dalam
-     *  jendela atau akhir dokumen dalam jendela, sama seperti
-     *  regex lama. Murni; ekspektasi + ukur ulang kuadratik
-     *  dibuktikan port Python 1:1. */
+     *  penutup. Plafon 64 form ber-action yang dinilai dan
+     *  4096 kemunculan form mentah (issue #3003: kemunculan
+     *  di komentar/script/atribut dan tag mirip-form tak
+     *  menghabiskan plafon), tiap tag disentuh sekali dan
+     *  jendela badan berplafon 16.384 char. Badan berhenti di
+     *  "</form>" pertama dalam jendela atau akhir dokumen
+     *  dalam jendela, sama seperti regex lama. Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
     internal fun driveConfirmFormBlocks(html: String): List<Pair<String, String>> {
+        // Pemindaian tag demi tag sadar komentar, teks mentah
+        // script/style/textarea/title, dan kutip atribut
+        // (issue #3003): kemunculan "<form" di dalam komentar,
+        // script, atau nilai atribut bukan form sungguhan dan
+        // tak boleh menghabiskan plafon 64 percobaan, dan tag
+        // mirip-form seperti <formx> bukan form. Plafon 64
+        // hanya menghitung form ber-action yang dinilai;
+        // kemunculan form mentah tetap diplafon 4096 dan tiap
+        // tag hanya disentuh sekali, jadi kerja total linear.
         val blocks = ArrayList<Pair<String, String>>()
         var pos = 0
         var examined = 0
-        while (examined < 64) {
-            val start = html.indexOf("<form", pos, ignoreCase = true)
-            if (start < 0) break
-            examined++
-            val tagWindowEnd = minOf(html.length, start + 8192)
-            val tagEndRel = html.substring(start, tagWindowEnd).indexOf('>')
-            if (tagEndRel < 0) {
-                pos = start + 5
+        var rawForms = 0
+        val n = html.length
+        while (pos < n && examined < 64 && rawForms < 4096) {
+            val lt = html.indexOf('<', pos)
+            if (lt < 0) break
+            if (html.startsWith("<!--", lt)) {
+                val end = html.indexOf("-->", lt + 4)
+                if (end < 0) break
+                pos = end + 3
                 continue
             }
-            val tagEnd = start + tagEndRel
-            val action = GD_FORM_TAG_RE.find(html.substring(start, tagEnd + 1))
-                ?.groupValues?.get(1)
+            var j = lt + 1
+            val closing = j < n && html[j] == '/'
+            if (closing) j++
+            val nameStart = j
+            while (j < n && (html[j].isLetterOrDigit() || html[j] == '-')) j++
+            val name = html.substring(nameStart, j).lowercase(Locale.ROOT)
+            // Akhir tag sadar kutip: '>' dan "<form" di dalam
+            // nilai atribut berkutip bukan penanda tag.
+            var k = j
+            var quote = '\u0000'
+            while (k < n) {
+                val c = html[k]
+                if (quote != '\u0000') {
+                    if (c == quote) quote = '\u0000'
+                } else if (c == '"' || c == '\'') {
+                    quote = c
+                } else if (c == '>') {
+                    break
+                }
+                k++
+            }
+            if (k >= n) break
+            val tagEnd = k
+            if (!closing && name in setOf(
+                    "script", "style", "textarea", "title"
+                )
+            ) {
+                val close = html.indexOf(
+                    "</$name", tagEnd + 1, ignoreCase = true
+                )
+                if (close < 0) break
+                pos = close
+                continue
+            }
+            if (closing || name != "form") {
+                pos = tagEnd + 1
+                continue
+            }
+            rawForms++
+            val action = if (tagEnd - lt <= 8192) {
+                GD_FORM_TAG_RE.find(html.substring(lt, tagEnd + 1))
+                    ?.groupValues?.get(1)
+            } else {
+                null
+            }
             if (action == null) {
-                pos = start + 5
+                pos = tagEnd + 1
                 continue
             }
+            examined++
             val bodyStart = tagEnd + 1
-            val windowEnd = minOf(html.length, bodyStart + 16384)
             val closeRel = html.substring(
-                bodyStart, minOf(html.length, windowEnd + 7)
+                bodyStart, minOf(n, bodyStart + 16384 + 7)
             ).indexOf("</form>", ignoreCase = true)
             when {
-                closeRel >= 0 && closeRel <= 16384 -> {
-                    blocks += action to html.substring(bodyStart, bodyStart + closeRel)
+                closeRel in 0..16384 -> {
+                    blocks += action to
+                        html.substring(bodyStart, bodyStart + closeRel)
                     pos = bodyStart + closeRel + 7
                 }
-                html.length - bodyStart <= 16384 -> {
+                n - bodyStart <= 16384 -> {
                     blocks += action to html.substring(bodyStart)
-                    pos = html.length
+                    pos = n
                 }
-                else -> pos = start + 5
+                else -> pos = tagEnd + 1
             }
         }
         return blocks
@@ -4645,7 +4875,15 @@ object SocialMediaExtractor {
                         val effectiveDomain =
                             if (hostOnlyCookie) currentHost
                             else parsed.domain!!
-                        val key = extractJarKey(parsed.name, effectiveDomain, parsed.path)
+                        // Tanpa atribut Path: default-path RFC 6265
+                        // dari path permintaan (issue #3005),
+                        // bukan "/" untuk semua path sehost.
+                        val effectivePath = effectiveExtractCookiePath(
+                            parsed.path, currentPath
+                        )
+                        val key = extractJarKey(
+                            parsed.name, effectiveDomain, effectivePath
+                        )
                         if (parsed.delete) {
                             if (!isExtractCookieDeleteAllowed(
                                     currentHost, parsed.domain,
@@ -4702,7 +4940,7 @@ object SocialMediaExtractor {
                         } else {
                             hostOnlyJarKeys.remove(key)
                         }
-                        jarPaths[key] = parsed.path ?: "/"
+                        jarPaths[key] = effectivePath
                         jarOrigins[key] = currentScheme to currentPort
                         if (currentScheme.equals("https", ignoreCase = true) ||
                             parsed.secure
@@ -5473,6 +5711,13 @@ object SocialMediaExtractor {
      *  hanya atribut Max-Age yang dinilai (substring itu di dalam
      *  nilai cookie tak lagi menghapus). Baris malformed (tanpa
      *  '=') → null. Murni agar bisa di-unit-test. */
+    /** Karakter token nama cookie RFC 6265 (issue #3004). */
+    private val COOKIE_NAME_TOKEN_CHARS: Set<Char> =
+        ("!#$%&'*+-.^_`|~" +
+            "0123456789" +
+            "abcdefghijklmnopqrstuvwxyz" +
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ").toSet()
+
     internal data class ExtractSetCookie(
         val name: String,
         val value: String,
@@ -5506,18 +5751,53 @@ object SocialMediaExtractor {
     }
 
     internal fun parseExtractSetCookie(raw: String): ExtractSetCookie? {
-        val pair = raw.substringBefore(';')
-        val eq = pair.indexOf('=')
+        val eq = raw.indexOf('=')
         if (eq <= 0) return null
-        val name = pair.substring(0, eq).trim()
-        if (name.isEmpty()) return null
-        val value = pair.substring(eq + 1).trim()
+        val name = raw.substring(0, eq).trim()
+        // Nama wajib token RFC 6265 (issue #3004): nama
+        // ber-spasi/pemisah hasil parse miring tak boleh
+        // dirangkai ulang ke header Cookie.
+        if (name.isEmpty() || !name.all { it in COOKIE_NAME_TOKEN_CHARS }) {
+            return null
+        }
+        // Nilai berkutip boleh memuat ';' (issue #3004):
+        // pasangan pertama berakhir di kutip penutupnya,
+        // bukan di ';' pertama di dalam nilai.
+        val rest = raw.substring(eq + 1)
+        val stripped = rest.trimStart(' ', '\t')
+        val value: String
+        val attrText: String
+        if (stripped.startsWith('"')) {
+            var close = -1
+            var escaped = false
+            for (i in 1 until stripped.length) {
+                val c = stripped[i]
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    close = i
+                    break
+                }
+            }
+            if (close >= 0) {
+                value = stripped.substring(0, close + 1)
+                attrText = stripped.substring(close + 1)
+            } else {
+                value = stripped.substringBefore(';').trim()
+                attrText = ";" + stripped.substringAfter(';', "")
+            }
+        } else {
+            value = rest.substringBefore(';').trim()
+            attrText = ";" + rest.substringAfter(';', "")
+        }
         var domain: String? = null
         var path: String? = null
         var secure = false
         var maxAge: Long? = null
         var expiresPast = false
-        for (attr in raw.substringAfter(';', "").split(';')) {
+        for (attr in attrText.split(';')) {
             val a = attr.trim()
             if (a.isEmpty()) continue
             val aEq = a.indexOf('=')
@@ -5536,7 +5816,7 @@ object SocialMediaExtractor {
             }
         }
         // Max-Age mengalahkan Expires bila keduanya ada (RFC 6265).
-        val delete = value.isEmpty() ||
+        val delete = value.isEmpty() || value == "\"\"" ||
             if (maxAge != null) maxAge!! <= 0 else expiresPast
         return ExtractSetCookie(name, value, domain, path, secure, delete)
     }
@@ -5591,12 +5871,22 @@ object SocialMediaExtractor {
         return requestPath.substringBeforeLast('/')
     }
 
+    /** Path efektif cookie jar (issue #3005, murni): Path
+     *  eksplisit apa adanya; tanpa atribut Path memakai
+     *  default-path RFC 6265 dari path permintaan, bukan
+     *  "/" yang mengirim cookie endpoint sempit ke semua
+     *  path host yang sama. */
+    internal fun effectiveExtractCookiePath(
+        parsedPath: String?,
+        requestPath: String
+    ): String = parsedPath ?: cookieDefaultPath(requestPath)
+
     /** Kunci jar yang wajib ikut terhapus oleh Set-Cookie
      *  penghapus (issue #2842): identitas cookie adalah
      *  nama+domain+Path, jadi penghapus ber-Path eksplisit
      *  hanya membuang Path itu — cookie sah nama sama di
      *  Path lain tetap hidup. Penghapus tanpa Path membuang
-     *  entri "/" (bentuk simpan tanpa Path di jar ini) dan
+     *  entri "/" warisan bentuk simpan lama dan
      *  entri default-path permintaannya, bukan semua Path
      *  seperti perbaikan #2772 yang terlalu lebar.
      *  Murni; ekspektasi dibuktikan port Python 1:1. */
@@ -5832,7 +6122,15 @@ object SocialMediaExtractor {
                         val effectiveDomain =
                             if (hostOnlyCookie) currentHost
                             else parsed.domain!!
-                        val key = extractJarKey(parsed.name, effectiveDomain, parsed.path)
+                        // Tanpa atribut Path: default-path RFC 6265
+                        // dari path permintaan (issue #3005),
+                        // bukan "/" untuk semua path sehost.
+                        val effectivePath = effectiveExtractCookiePath(
+                            parsed.path, currentPath
+                        )
+                        val key = extractJarKey(
+                            parsed.name, effectiveDomain, effectivePath
+                        )
                         if (parsed.delete) {
                             if (!isExtractCookieDeleteAllowed(
                                     currentHost, parsed.domain,
@@ -5889,7 +6187,7 @@ object SocialMediaExtractor {
                         } else {
                             hostOnlyJarKeys.remove(key)
                         }
-                        jarPaths[key] = parsed.path ?: "/"
+                        jarPaths[key] = effectivePath
                         jarOrigins[key] = currentScheme to currentPort
                         if (currentScheme.equals("https", ignoreCase = true) ||
                             parsed.secure

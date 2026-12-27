@@ -577,7 +577,14 @@ class DownloadEngine(appContext: Context) {
 
     /** True bila blob cookie tersimpan lemah (diisi saat muat). */
     @Volatile private var weakCookieStorage = false
-    fun hasWeakStoredCookies(): Boolean = weakCookieStorage
+    // Blob cookie v1: tak terdekripsi saat muat (issue #2999):
+    // cookie persisten hilang, dan penulisan ulang re-enkripsi
+    // saat init tak boleh langsung memadamkan peringatannya
+    // sebelum pengguna sempat melihatnya. Latch ini hanya
+    // lepas sesudah cookie baru benar-benar terpersist sehat.
+    @Volatile private var cookieDecryptFailure = false
+    fun hasWeakStoredCookies(): Boolean =
+        weakCookieStorage || cookieDecryptFailure
 
     /** Samakan StateFlow peringatan dengan keadaan simpanan saat ini. */
     private fun refreshWeakCredentialStorage() {
@@ -7498,6 +7505,13 @@ class DownloadEngine(appContext: Context) {
             val blob = Crypto.encrypt(arr.toString())
             cookiePrefs.edit { putString("cookies", blob) }
             weakCookieStorage = Crypto.isWeakStorage(blob)
+            // Cookie baru terpersist sehat = sesi sudah
+            // dibangun ulang; latch kegagalan muat lepas
+            // (issue #2999). Tulis ulang jar kosong saat init
+            // tak melepasnya.
+            if (arr.length() > 0 && !weakCookieStorage) {
+                cookieDecryptFailure = false
+            }
             refreshWeakCredentialStorage()
         } catch (_: Exception) { /* cookie persist is best-effort */ } // audit-ignore: file_scoped_catch_all, kotlin_empty_catch (persist cookie best-effort: gagal tulis tak boleh menggagalkan unduhan)
     }
@@ -7511,9 +7525,15 @@ class DownloadEngine(appContext: Context) {
             // Kelemahan blob dicatat (issue #1873): init menindaklanjuti
             // dengan tulis ulang terenkripsi, dan peringatan pengguna
             // menyala sampai tulis ulang itu berhasil.
-            weakCookieStorage = Crypto.isWeakStorage(raw)
             val plain = Crypto.decrypt(raw)
+            // Blob v1: sah bentuknya tetapi tak terdekripsi
+            // ikut lemah (issue #2999): isWeakStorage saja
+            // mengembalikan false untuknya, jadi peringatan
+            // tak pernah menyala walau cookie dibuang.
+            weakCookieStorage = Crypto.isWeakStorage(raw) ||
+                Crypto.hasDecryptFailureAmong(listOf(raw))
             if (plain.isEmpty() && Crypto.isEncrypted(raw)) {
+                cookieDecryptFailure = true
                 // Blob v1: tak terdekripsi (kunci Keystore ter-invalidasi
                 // dsb, #221): seluruh cookie persisten hilang — catat agar
                 // tidak lenyap diam-diam tanpa jejak diagnosis.
