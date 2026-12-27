@@ -702,6 +702,28 @@ class StoragePrefsCommitTest {
             listOf("/hilang|2"),
             dropMissingFileClaimEntries(listOf("/hilang|2"), 2) { false }
         )
+        // Issue #3028: bentuk produksi ter-encode "u:" wajib ikut
+        // dinilai -- kunci mentahnya tak pernah berawalan "/".
+        // Ekspektasi port-storage-maraton10.py.
+        val ada = stagingClaimEntry("/ada", 1)
+        val hilang = stagingClaimEntry("/hilang", 2)
+        val saf = stagingClaimEntry("content://tree|nama.part", 3)
+        assertEquals(
+            listOf(ada, saf),
+            dropMissingFileClaimEntries(listOf(ada, hilang, saf), 2) {
+                it == "/ada"
+            }
+        )
+        // Tepat di plafon ikut dibersihkan (entri baru pemanggil
+        // membuatnya melewati plafon); di bawah plafon utuh.
+        assertEquals(
+            emptyList<String>(),
+            dropMissingFileClaimEntries(listOf(hilang, ada), 2) { false }
+        )
+        assertEquals(
+            listOf(hilang),
+            dropMissingFileClaimEntries(listOf(hilang), 2) { false }
+        )
     }
 
     @Test

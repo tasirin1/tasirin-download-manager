@@ -1934,18 +1934,23 @@ internal fun pruneStaleClaimEntries(
  *  sekelompoknya mengusir klaim aktif sungguhan di plafon).
  *  Murni; ekspektasi dibuktikan port Python 1:1. */
 /** Buang entri klaim berkas polos yang berkasnya sudah
- *  hilang, hanya saat daftar melewati plafon keras (issue
- *  #3009, murni): kunci URI SAF dan entri di bawah plafon
- *  utuh, jadi klaim hidup tak dikorbankan selama klaim mati
- *  masih bisa dibuang. */
+ *  hilang, hanya saat daftar mencapai plafon keras (issue
+ *  #3009/#3028, murni): kunci dinilai lewat stagingClaimKey
+ *  agar bentuk produksi ter-encode "u:" ikut terbaca --
+ *  memotong entri mentah membuat kuncinya tak pernah berawalan
+ *  "/" sehingga klaim mati bentuk itu tak pernah dibuang dan
+ *  plafon tetap mengorbankan klaim hidup. Kunci URI SAF dan
+ *  entri di bawah plafon utuh. Tepat di plafon ikut
+ *  dibersihkan: entri baru yang akan ditambah pemanggil
+ *  membuatnya melewati plafon. */
 internal fun dropMissingFileClaimEntries(
     entries: List<String>,
     hardCap: Int,
     fileExists: (String) -> Boolean
 ): List<String> {
-    if (entries.size <= hardCap) return entries
+    if (entries.size < hardCap) return entries
     return entries.filter { entry ->
-        val key = entry.substringBeforeLast('|', entry)
+        val key = stagingClaimKey(entry)
         !key.startsWith("/") || fileExists(key)
     }
 }
