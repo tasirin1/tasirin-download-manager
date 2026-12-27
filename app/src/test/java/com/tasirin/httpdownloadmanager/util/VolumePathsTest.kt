@@ -857,26 +857,30 @@ class VolumePathsTest {
     @Test
     fun `claimedDocName menolak dokumen lama berisi dan length gagal`() {
         // Issue #2530; ekspektasi port Python 1:1 (/tmp/port_2530.py).
-        assertEquals("film.mp4", claimedDocName("film.mp4", "film.mp4", 0L))
+        assertEquals("film.mp4", claimedDocName("film.mp4", "film.mp4", 0L, true))
         assertEquals(
-            "film (1).mp4", claimedDocName("film (1).mp4", "film.mp4", 0L)
+            "film (1).mp4", claimedDocName("film (1).mp4", "film.mp4", 0L, true)
         )
-        assertEquals(null, claimedDocName("film (1).mp4", "film.mp4", 5L))
-        assertEquals(null, claimedDocName("film.mp4", "film.mp4", null))
-        assertEquals("film.mp4", claimedDocName(null, "film.mp4", 0L))
+        assertEquals(null, claimedDocName("film (1).mp4", "film.mp4", 5L, true))
+        assertEquals(null, claimedDocName("film.mp4", "film.mp4", null, true))
+        // Issue #2972: direktori 0 byte dan ukuran negatif ditolak.
+        assertEquals(null, claimedDocName("film.mp4", "film.mp4", 0L, false))
+        assertEquals(null, claimedDocName("film.mp4", "film.mp4", -1L, true))
+        assertEquals("film.mp4", claimedDocName(null, "film.mp4", 0L, true))
         // Issue #2581: nama aktual kosong/blank jatuh ke nama
         // diminta; ekspektasi port Python 1:1
         // (audit-dm-20261225-2/port-2581.py).
-        assertEquals("film.mp4", claimedDocName("", "film.mp4", 0L))
-        assertEquals("film.mp4", claimedDocName("   ", "film.mp4", 0L))
+        assertEquals("film.mp4", claimedDocName("", "film.mp4", 0L, true))
+        assertEquals("film.mp4", claimedDocName("   ", "film.mp4", 0L, true))
         // Issue #2819: dokumen ditolak hanya dibuang bila cek
         // ulang terbukti kosong.
         // Issue #2875: kedua bacaan wajib 0 (port2875.py).
-        assertTrue(rejectedDocDeletable(0L, 0L))
-        assertFalse(rejectedDocDeletable(null, 0L))
-        assertFalse(rejectedDocDeletable(5L, 0L))
-        assertFalse(rejectedDocDeletable(0L, 5L))
-        assertFalse(rejectedDocDeletable(0L, null))
+        assertTrue(rejectedDocDeletable(0L, 0L, true))
+        assertFalse(rejectedDocDeletable(null, 0L, true))
+        assertFalse(rejectedDocDeletable(5L, 0L, true))
+        assertFalse(rejectedDocDeletable(0L, 5L, true))
+        assertFalse(rejectedDocDeletable(0L, null, true))
+        assertFalse(rejectedDocDeletable(0L, 0L, false))
     }
 
     @Test

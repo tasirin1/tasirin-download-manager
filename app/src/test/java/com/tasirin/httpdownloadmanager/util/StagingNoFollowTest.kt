@@ -302,10 +302,12 @@ class StagingNoFollowTest {
         val claim = bodyOf(fileSaverStripped(), "fun claimCustomDoc(")
         assertTrue(claim.contains("avoidNames = rejected"))
         // Issue #2530: vonis bersama gagal-tertutup, staging ikut.
-        assertTrue(claim.contains("claimedDocName(actual, unique, existingSize)"))
+        assertTrue(claim.contains("claimedDocName("))
+        assertTrue(claim.contains("created.isFile"))
         val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
         assertTrue(stage.contains("stagingDoc.name"))
-        assertTrue(stage.contains("claimedDocName(actual, \"\", size)"))
+        assertTrue(stage.contains("claimedDocName("))
+        assertTrue(stage.contains("created.isFile"))
         val unique = bodyOf(fileSaverStripped(), "fun uniqueMediaStoreName(")
         assertTrue(unique.contains("getOrElse"))
         // Issue #2573: kursor null kueri DATA rute SSD adalah

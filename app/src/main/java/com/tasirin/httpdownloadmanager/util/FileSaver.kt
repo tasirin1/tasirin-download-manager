@@ -1321,7 +1321,10 @@ class FileSaver(context: Context) {
                 // nama aktual berbeda tak lagi meloloskan dokumen lama
                 // berisi; dokumen asing tak dihapus/ditruncate.
                 val existingSize = runCatching { created.length() }.getOrNull()
-                val accepted = claimedDocName(actual, unique, existingSize)
+                val accepted = claimedDocName(
+                    actual, unique, existingSize,
+                    runCatching { created.isFile }.getOrDefault(false)
+                )
                 if (accepted == null) {
                     // Dokumen hasil createFile yang ditolak (issue
                     // #2819): cek ulang ukurannya -- terbukti 0 byte
@@ -1331,10 +1334,11 @@ class FileSaver(context: Context) {
                     // terbaca bisa dokumen asing, ditinggalkan.
                     if (rejectedDocDeletable(
                             existingSize,
-                            runCatching { created.length() }.getOrNull()
+                            runCatching { created.length() }.getOrNull(),
+                            runCatching { created.isFile }.getOrDefault(false)
                         )
                     ) {
-                        runCatching { created.delete() }
+                        deleteDocIfFile(created)
                     }
                     rejected += unique
                     continue
@@ -1381,7 +1385,7 @@ class FileSaver(context: Context) {
                 // nama null/kosong membuat kunci tak cocok dengan
                 // fallback yang tercatat, dan kueri nama provider
                 // yang melempar lolos sebelum delete() sempat jalan.
-                runCatching { r.doc.delete() }
+                deleteDocIfFile(r.doc)
                 if (!runCatching { r.doc.exists() }.getOrDefault(true)) {
                     StoragePrefs.forgetExternalStagingClaim(
                         appContext, r.stagingKey
@@ -1451,7 +1455,9 @@ class FileSaver(context: Context) {
                 } catch (e: Exception) {
                     runCatching {
                         tree.findFile("$unique.part")?.let { doc ->
-                            if (runCatching { doc.length() }.getOrNull() == 0L) {
+                            if (runCatching { doc.isFile }.getOrDefault(false) &&
+                                runCatching { doc.length() }.getOrNull() == 0L
+                            ) {
                                 doc.delete()
                             }
                         }
@@ -1460,16 +1466,20 @@ class FileSaver(context: Context) {
                 } ?: break
                 val actual = runCatching { created.name }.getOrNull()
                 val size = runCatching { created.length() }.getOrNull()
-                if (claimedDocName(actual, "$unique.part", size) == null) {
+                if (claimedDocName(
+                        actual, "$unique.part", size,
+                        runCatching { created.isFile }.getOrDefault(false)
+                    ) == null) {
                     // Sejajar claimCustomDoc (issue #2819): staging
                     // kosong baru yang ditolak dibuang sesudah cek
                     // ulang ukuran terbukti 0 byte.
                     if (rejectedDocDeletable(
                             size,
-                            runCatching { created.length() }.getOrNull()
+                            runCatching { created.length() }.getOrNull(),
+                            runCatching { created.isFile }.getOrDefault(false)
                         )
                     ) {
-                        runCatching { created.delete() }
+                        deleteDocIfFile(created)
                     }
                     rejected += unique
                     continue
@@ -1497,7 +1507,7 @@ class FileSaver(context: Context) {
         // tulis langsung sebagai jalan terakhir.
         if (!StoragePrefs.noteExternalStagingClaim(appContext, stagingKey)) {
             inFlightStagingNames.remove(stagingKey)
-            runCatching { stagingDoc.delete() }
+            deleteDocIfFile(stagingDoc)
             if (!runCatching { stagingDoc.exists() }.getOrDefault(true)) {
                 StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
             }
@@ -1512,17 +1522,17 @@ class FileSaver(context: Context) {
             val output = try {
                 appContext.contentResolver.openOutputStream(stagingDoc.uri, "wt")
             } catch (e: Exception) {
-                runCatching { stagingDoc.delete() }
+                deleteDocIfFile(stagingDoc)
                 return StageResult.OpenFailed
             }
             if (output == null) {
-                runCatching { stagingDoc.delete() }
+                deleteDocIfFile(stagingDoc)
                 return StageResult.OpenFailed
             }
             try {
                 output.use { write(it) }
             } catch (e: Exception) {
-                runCatching { stagingDoc.delete() }
+                deleteDocIfFile(stagingDoc)
                 throw e
             }
             // Issue #2532: rename lewat DocumentsContract agar URI
@@ -2324,7 +2334,7 @@ class FileSaver(context: Context) {
                 // bukan doc.name ulang: nama null/kosong tak
                 // cocok dengan fallback tercatat dan kueri nama
                 // yang melempar lolos sebelum delete() jalan.
-                runCatching { r.doc.delete() }
+                deleteDocIfFile(r.doc)
                 if (!runCatching { r.doc.exists() }.getOrDefault(true)) {
                     StoragePrefs.forgetExternalStagingClaim(
                         appContext, r.stagingKey
@@ -2367,10 +2377,10 @@ class FileSaver(context: Context) {
         val output = try {
             appContext.contentResolver.openOutputStream(target.uri, "wt")
         } catch (e: Exception) {
-            if (createdDoc) runCatching { target.delete() }
+            if (createdDoc) deleteDocIfFile(target)
             return null
         } ?: run {
-            if (createdDoc) runCatching { target.delete() }
+            if (createdDoc) deleteDocIfFile(target)
             return null
         }
         try {
@@ -2381,7 +2391,7 @@ class FileSaver(context: Context) {
             // dokumen yang sudah ada (createdDoc == false) — menghapus
             // pada gagal tulis akan membuang berkas asing milik
             // pengguna/aplikasi lain yang kebetulan bernama sama.
-            if (createdDoc) runCatching { target.delete() }
+            if (createdDoc) deleteDocIfFile(target)
             throw e
         }
         PublishResult(contentUri = target.uri.toString(), fileName = unique)
@@ -2437,10 +2447,10 @@ class FileSaver(context: Context) {
         val output = try {
             appContext.contentResolver.openOutputStream(target.uri, "wt")
         } catch (e: Exception) {
-            if (createdDoc) runCatching { target.delete() }
+            if (createdDoc) deleteDocIfFile(target)
             return null
         } ?: run {
-            if (createdDoc) runCatching { target.delete() }
+            if (createdDoc) deleteDocIfFile(target)
             return null
         }
         try {
@@ -2454,7 +2464,7 @@ class FileSaver(context: Context) {
             // tetapi hanya bila dokumen itu BARU dibuat panggilan ini
             // (pola #447, issue #645); dokumen lama milik pihak lain
             // tidak boleh ikut terhapus.
-            if (createdDoc) runCatching { target.delete() }
+            if (createdDoc) deleteDocIfFile(target)
             throw e
         }
         partial.delete()
@@ -3042,6 +3052,14 @@ class FileSaver(context: Context) {
                         val modified = doc.lastModified()
                         if (modified <= 0L) return@runCatching
                         if (!shouldSweepExternalStaging(key, recordedStaging, now - modified)) {
+                            return@runCatching
+                        }
+                        // Issue #2972: dokumen senama staging yang
+                        // berbentuk direktori bukan staging milik
+                        // aplikasi; jangan delete() (bisa rekursif),
+                        // cukup lupakan klaimnya.
+                        if (!runCatching { doc.isFile }.getOrDefault(false)) {
+                            sweptStagingKeys.add(key)
                             return@runCatching
                         }
                         val size = doc.length()
@@ -4418,7 +4436,7 @@ class FileSaver(context: Context) {
                         // sebelum openOutputStream (mis. sumber tak bisa dibuka)
                         // tidak menyentuhnya — menghapusnya menghancurkan berkas
                         // lama milik pengguna.
-                        if (createdDoc) runCatching { t.delete() }
+                        if (createdDoc) deleteDocIfFile(t)
                         throw e
                     }
                     t to u
@@ -6220,16 +6238,29 @@ internal fun grantStillNeeded(
  *  panggilan ini, jadi wajib ditinggalkan. */
 internal fun rejectedDocDeletable(
     firstSize: Long?,
-    recheckedSize: Long?
-): Boolean = firstSize == 0L && recheckedSize == 0L
+    recheckedSize: Long?,
+    isFile: Boolean
+): Boolean = isFile && firstSize == 0L && recheckedSize == 0L
 
 internal fun claimedDocName(
     actual: String?,
     requested: String,
-    size: Long?
+    size: Long?,
+    isFile: Boolean
 ): String? =
-    if (size == null || size > 0L) null
+    // Issue #2972: dokumen direktori berukuran 0 dan ukuran
+    // negatif (tak diketahui) sebelumnya lolos sebagai dokumen
+    // baru kosong, lalu jalur gagal menghapusnya -- delete()
+    // direktori di ExternalStorageProvider bersifat rekursif.
+    if (!isFile || size != 0L) null
     else actualNameOrFallback(actual, requested)
+
+/** Hapus dokumen SAF hanya bila terbukti berkas (issue #2972):
+ *  delete() atas direktori bisa rekursif di provider, jadi
+ *  semua pembersihan dokumen klaim/staging lewat sini. */
+private fun deleteDocIfFile(doc: DocumentFile) {
+    runCatching { if (doc.isFile) doc.delete() }
+}
 
 /** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
  *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum
