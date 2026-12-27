@@ -680,6 +680,12 @@ class StoragePrefsCommitTest {
             (0 until 3).map { "a$it|" + (now - it * 1000L) },
             capClaimEntries(futureFirst, 3, now)
         )
+        // Issue #2981: masa depan dalam toleransi skew pun tak
+        // mengusir klaim nyata di plafon keras.
+        val real5 = (0 until 5).map { "r$it|" + (now - (5 - it) * 1000L) }
+        val future5 = (0 until 5).map { "f$it|" + (now + 3_600_000L) }
+        assertEquals(real5, capClaimEntries(real5 + future5, 5, now))
+        assertEquals(real5, capClaimEntries(future5 + real5, 5, now))
     }
 
     @Test

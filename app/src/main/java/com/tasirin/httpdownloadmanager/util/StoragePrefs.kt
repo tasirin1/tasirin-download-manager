@@ -1866,11 +1866,11 @@ internal fun pruneStaleClaimEntries(
 /** Plafon keras daftar klaim (issue #2895): pertahankan
  *  [hardCap] entri bercap waktu terbaru, urutan asli daftar
  *  dipertahankan; sisanya (tertua) dibuang. Cap masa depan
- *  tak memenangkan peringkat (issue #2952): melewati
+ *  tak memenangkan peringkat (issue #2952/#2981): melewati
  *  toleransi skew ia berperingkat terbawah, di dalam
- *  toleransi ia dijepit ke [nowMs] dan seri dimenangkan
- *  entri yang belakangan dicatat -- jam yang sempat maju
- *  lalu dikoreksi tak mengusir klaim aktif sungguhan.
+ *  toleransi ia di bawah SEMUA cap nyata (dijepit ke [nowMs]
+ *  sebelumnya membuatnya berperingkat tertinggi dan
+ *  sekelompoknya mengusir klaim aktif sungguhan di plafon).
  *  Murni; ekspektasi dibuktikan port Python 1:1. */
 internal fun capClaimEntries(
     entries: List<String>,
@@ -1878,18 +1878,26 @@ internal fun capClaimEntries(
     nowMs: Long
 ): List<String> {
     if (hardCap <= 0 || entries.size <= hardCap) return entries
+    // Kelas peringkat: cap nyata > masa depan dalam skew >
+    // masa depan jauh; di dalam kelas, cap terbaru menang.
+    fun rankClass(index: Int): Int {
+        val notedAt =
+            entries[index].substringAfterLast('|', "").toLongOrNull() ?: 0L
+        return when {
+            notedAt > nowMs + CLAIM_FUTURE_SKEW_MS -> 0
+            notedAt > nowMs -> 1
+            else -> 2
+        }
+    }
     fun rank(index: Int): Long {
         val notedAt =
             entries[index].substringAfterLast('|', "").toLongOrNull() ?: 0L
-        return if (notedAt > nowMs + CLAIM_FUTURE_SKEW_MS) {
-            0L
-        } else {
-            minOf(notedAt, nowMs)
-        }
+        return minOf(notedAt, nowMs)
     }
     val keepIndices = entries.indices
         .sortedWith(
-            compareByDescending<Int> { rank(it) }
+            compareByDescending<Int> { rankClass(it) }
+                .thenByDescending { rank(it) }
                 .thenByDescending { it }
         )
         .take(hardCap).toSet()
