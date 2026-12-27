@@ -63,6 +63,29 @@ object UpdateFlow {
 
     internal enum class UpdatePresentTarget { CALLER, FOREGROUND, NONE }
 
+    internal enum class ReadyClearReason {
+        NONE, ALREADY_INSTALLED, FILE_MISSING
+    }
+
+    /** Alasan sesi READY dibersihkan (issue #2998): sudah
+     *  terpasang memang senyap (kembali dari installer sukses),
+     *  tetapi berkas cache yang hilang sebelum terpasang wajib
+     *  diberi tahu / diunduh ulang, bukan lenyap tanpa status.
+     *  ALREADY_INSTALLED menang atas FILE_MISSING. Murni agar
+     *  bisa di-unit-test. */
+    internal fun readyClearReason(
+        phase: SessionPhase,
+        fileExists: Boolean,
+        installedVersionCode: Long,
+        readyVersionCode: Int
+    ): ReadyClearReason = when {
+        phase != SessionPhase.READY -> ReadyClearReason.NONE
+        installedVersionCode >= readyVersionCode ->
+            ReadyClearReason.ALREADY_INSTALLED
+        !fileExists -> ReadyClearReason.FILE_MISSING
+        else -> ReadyClearReason.NONE
+    }
+
     internal enum class DialogSlotAction { SHOW, QUEUE }
 
     /** Slot dialog satu layar (issue #2995): dialog Settings
@@ -437,11 +460,35 @@ object UpdateFlow {
                 }
                 existing.phase == SessionPhase.READY &&
                     existing.info.versionCode == info.versionCode -> {
-                    if (target != null) {
-                        bind(existing, target, targetStatus)
-                        attach(existing, target)
+                    when (
+                        readyClearReason(
+                            existing.phase,
+                            existing.file?.isFile == true,
+                            installedVersionCode(activity),
+                            info.versionCode
+                        )
+                    ) {
+                        // Berkas cache hilang (issue #2998):
+                        // ketukan cek ini mengunduh ulang, bukan
+                        // menempel ke sesi kosong lalu pulang
+                        // tanpa unduhan pengganti.
+                        ReadyClearReason.FILE_MISSING -> {
+                            clearSession(existing)
+                            deleteUpdatesDir(activity)
+                        }
+                        ReadyClearReason.ALREADY_INSTALLED -> {
+                            clearSession(existing)
+                            deleteUpdatesDir(activity)
+                            return
+                        }
+                        ReadyClearReason.NONE -> {
+                            if (target != null) {
+                                bind(existing, target, targetStatus)
+                                attach(existing, target)
+                            }
+                            return
+                        }
                     }
-                    return
                 }
                 else -> clearSession(existing)
             }
@@ -832,6 +879,14 @@ object UpdateFlow {
         attach(target, activity)
     }
 
+    private fun installedVersionCode(
+        activity: AppCompatActivity
+    ): Long = runCatching {
+        activity.packageManager
+            .packageInfoCompat(activity.packageName)
+            .versionCodeCompat()
+    }.getOrDefault(0L)
+
     private fun attach(target: Session, activity: AppCompatActivity) {
         // Dialog hanya lahir di activity STARTED (issue #2992),
         // sejajar gerbang startSession/present: menempel ke
@@ -862,11 +917,7 @@ object UpdateFlow {
             target.dialog?.isShowing == true &&
                 target.dialogActivity?.get() === activity
         val installed = if (target.phase == SessionPhase.READY) {
-            runCatching {
-                activity.packageManager
-                    .packageInfoCompat(activity.packageName)
-                    .versionCodeCompat()
-            }.getOrDefault(0L)
+            installedVersionCode(activity)
         } else {
             0L
         }
@@ -890,10 +941,31 @@ object UpdateFlow {
             AttachAction.SHOW_OFFER -> offerInstall(target, activity)
             AttachAction.SHOW_FAILURE -> showFailure(target, activity)
             AttachAction.CLEAR_AND_IGNORE -> {
-                // Sudah terpasang (atau berkas hilang): sisa APK
-                // di cache ikut dibersihkan (issue #2631).
+                // Sudah terpasang memang senyap; berkas cache
+                // hilang sebelum terpasang diberi tahu (issue
+                // #2998) agar pengguna tahu harus cek lagi,
+                // bukan tawaran lenyap tanpa penjelasan.
+                val fileMissing = readyClearReason(
+                    target.phase,
+                    target.file?.isFile == true,
+                    installed,
+                    target.info.versionCode
+                ) == ReadyClearReason.FILE_MISSING
+                val status = statusOf(target)
                 clearSession(target)
                 deleteUpdatesDir(activity)
+                if (fileMissing) {
+                    status?.invoke(
+                        activity.getString(
+                            R.string.update_cache_missing
+                        )
+                    )
+                    Toast.makeText(
+                        activity,
+                        R.string.update_cache_missing,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
             AttachAction.IGNORE -> Unit
         }

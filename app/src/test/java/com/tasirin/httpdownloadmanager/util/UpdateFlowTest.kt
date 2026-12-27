@@ -283,6 +283,54 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `sesi ready berkas hilang diberi tahu dan diunduh ulang`() {
+        // Ekspektasi port Python 1:1 port-2998.py (7 kasus):
+        // sudah terpasang senyap, berkas hilang sebelum
+        // terpasang wajib berstatus.
+        val ready = UpdateFlow.SessionPhase.READY
+        assertEquals(
+            UpdateFlow.ReadyClearReason.NONE,
+            UpdateFlow.readyClearReason(ready, true, 10, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.FILE_MISSING,
+            UpdateFlow.readyClearReason(ready, false, 10, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.ALREADY_INSTALLED,
+            UpdateFlow.readyClearReason(ready, true, 11, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.ALREADY_INSTALLED,
+            UpdateFlow.readyClearReason(ready, false, 11, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.ALREADY_INSTALLED,
+            UpdateFlow.readyClearReason(ready, false, 12, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.NONE,
+            UpdateFlow.readyClearReason(
+                UpdateFlow.SessionPhase.DOWNLOADING, false, 10, 11
+            )
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.NONE,
+            UpdateFlow.readyClearReason(
+                UpdateFlow.SessionPhase.FAILED, false, 10, 11
+            )
+        )
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )!!.readText()
+        // Jalur ketuk cek: FILE_MISSING jatuh ke unduh ulang
+        // (tanpa return), jalur tempel: toast + status.
+        assertTrue(src.contains("ReadyClearReason.FILE_MISSING"))
+        assertTrue(src.contains("R.string.update_cache_missing"))
+    }
+
+    @Test
     fun `vonis latest membuang antrean update`() {
         // Issue #2845: clearCachedUpdate wajib membuang
         // pendingRequest lebih dulu, agar antrean lama tak
