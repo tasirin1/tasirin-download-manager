@@ -1004,7 +1004,7 @@ class FileSaver(context: Context) {
             // klaim yatim yang sebenarnya tak pernah tersapu.
             val path = StoragePrefs.finalClaimPathOf(entry)
             val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
-            if (now - notedAt < 2L * 60 * 60 * 1000) return@forEach
+            if (!claimSweepDue(notedAt, now)) return@forEach
             val f = File(path)
             // Jangkar kanonikal induk (issue #2290): induk yang
             // ditukar symlink sesudah klaim dicatat membuat path ini
@@ -1256,7 +1256,7 @@ class FileSaver(context: Context) {
         StoragePrefs.pendingMediaStoreRowEntries(appContext).forEach { entry ->
             val uriStr = entry.substringBeforeLast('|')
             val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
-            if (now - notedAt < 2L * 60 * 60 * 1000) return@forEach
+            if (!claimSweepDue(notedAt, now)) return@forEach
             runCatching {
                 val uri = Uri.parse(uriStr)
                 var stillPending = false
@@ -6371,6 +6371,20 @@ internal fun safDocMayBeOwned(mime: String?, espFileProven: Boolean): Boolean =
 private fun deleteDocIfFile(doc: DocumentFile) {
     runCatching { if (doc.isFile) doc.delete() }
 }
+
+/** Sapuan klaim final/pending jatuh tempo (issue #2978,
+ *  murni): umur >= ambang, atau cap masa depan MELEWATI
+ *  toleransi skew 24 jam (jam sempat maju lalu dikoreksi) --
+ *  selisih negatif polos sebelumnya menunda sapuan sampai jam
+ *  menyusul cap itu, bisa bertahun-tahun. Cap masa depan
+ *  dalam toleransi tetap ditunda melindungi tulis aktif. */
+internal fun claimSweepDue(
+    notedAt: Long,
+    nowMs: Long,
+    minAgeMs: Long = 2L * 60 * 60 * 1000
+): Boolean =
+    nowMs - notedAt >= minAgeMs ||
+        notedAt > nowMs + 24L * 60 * 60 * 1000
 
 /** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
  *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum

@@ -160,6 +160,16 @@ class FileSaverSweepTest {
         assertTrue(dataRowSweepAllowed(listOf(0L), 5000L))
         assertFalse(dataRowSweepAllowed(listOf(5000L), 5000L))
         assertTrue(dataRowSweepAllowed(listOf(null), 0L))
+        // Issue #2978: cap masa depan jauh jatuh tempo disapu,
+        // dalam toleransi skew 24 jam tetap ditunda.
+        val now = 1_700_000_000_000L
+        val hour = 3_600_000L
+        assertTrue(claimSweepDue(now - 3 * hour, now))
+        assertFalse(claimSweepDue(now - hour, now))
+        assertFalse(claimSweepDue(now + hour, now))
+        assertFalse(claimSweepDue(now + 24 * hour, now))
+        assertTrue(claimSweepDue(now + 365 * 24 * hour, now))
+        assertTrue(claimSweepDue(0L, now))
         // Issue #2932 (port2932.py): bukti terbit di volume FAT
         // dinilai tak peka kapital, primer tetap persis.
         // Issue #2976: NOCASE hanya ASCII; FAT memakai LIKE
