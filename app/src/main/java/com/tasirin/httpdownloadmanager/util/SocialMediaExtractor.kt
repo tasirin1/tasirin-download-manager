@@ -300,43 +300,120 @@ object SocialMediaExtractor {
      *  cocok. Semantik sama (skema + <=2000 + scontent +
      *  <=2000 + ekstensi gambar + ekor <=2000, tak menyeberang
      *  kutip), dibuktikan port Python 1:1 terhadap regex lama.
-     *  Murni. */
+     *  Pasangan terbaik (awal skema paling awal yang punya
+     *  scontent saksi) dipertahankan sebagai cache best/witness
+     *  (issue #3033): loop bersarang https x scontent per
+     *  ekstensi membakar +-312 operasi/char pada halaman jahat.
+     *  Saksi dipilih yang paling akhir agar kedaluwarsanya
+     *  membunuh best itu permanen; hitung ulang dua-pointer
+     *  hanya malas saat ekstensi berikutnya dan sesudahnya
+     *  selalu cocok-clear atau keadaan none yang stabil sampai
+     *  scontent baru. Awal skema yang scontent barunya sudah
+     *  melewati jendelanya mati permanen dan pointer kandidat
+     *  tak pernah mundur, jadi kerja total linear. Murni. */
     internal fun scanIgImageUrls(
         html: String,
         limit: Int = 2000
     ): List<String> {
         val out = ArrayList<String>()
-        val https = ArrayDeque<Int>()
-        val scontents = ArrayDeque<Int>()
+        val https = ArrayList<Int>()
+        var httpsHead = 0
+        var candHead = 0
+        val scontents = ArrayList<Int>()
+        var sHead = 0
+        var best = -1
+        var witness = -1
+        var known = true
+        fun schemeLen(h: Int): Int =
+            if (html.startsWith("https://", h)) 8 else 7
+        fun recompute() {
+            best = -1
+            witness = -1
+            known = true
+            var p = sHead
+            while (candHead < https.size) {
+                val h = https[candHead]
+                while (p < scontents.size && scontents[p] <= h) p++
+                if (p >= scontents.size) return
+                val hi = h + schemeLen(h) + 2000
+                if (scontents[p] > hi) {
+                    candHead++
+                    continue
+                }
+                var q = p
+                while (q + 1 < scontents.size &&
+                    scontents[q + 1] <= hi
+                ) {
+                    q++
+                }
+                best = h
+                witness = scontents[q]
+                return
+            }
+        }
         var i = 0
         val n = html.length
         while (i < n && out.size < limit) {
-            while (https.isNotEmpty() && i - https.first() > 4016) {
-                https.removeFirst()
-            }
-            while (scontents.isNotEmpty() &&
-                i - scontents.first() > 2008
+            while (httpsHead < https.size &&
+                i - https[httpsHead] > 4016
             ) {
-                scontents.removeFirst()
+                httpsHead++
+            }
+            if (candHead < httpsHead) candHead = httpsHead
+            while (sHead < scontents.size &&
+                i - scontents[sHead] > 2008
+            ) {
+                sHead++
+            }
+            if (best >= 0 && (i - best > 4016 || i - witness > 2008)) {
+                best = -1
+                witness = -1
+                known = false
             }
             val c = html[i]
             when {
                 c == '"' -> {
                     https.clear()
                     scontents.clear()
+                    httpsHead = 0
+                    candHead = 0
+                    sHead = 0
+                    best = -1
+                    witness = -1
+                    known = true
                     i++
                 }
                 c == 'h' && (html.startsWith("https://", i) ||
                     html.startsWith("http://", i)) -> {
-                    https.addLast(i)
+                    https.add(i)
                     i++
                 }
-                c == 's' && https.isNotEmpty() &&
+                c == 's' && httpsHead < https.size &&
                     html.startsWith("scontent", i) -> {
-                    scontents.addLast(i)
+                    scontents.add(i)
+                    if (best >= 0) {
+                        if (i <= best + schemeLen(best) + 2000) {
+                            witness = i
+                        }
+                    } else if (known) {
+                        // Keadaan none sebelumnya: hanya scontent
+                        // baru ini yang bisa menciptakan best,
+                        // dan awal skema yang jendelanya sudah
+                        // dilewatinya mati untuk scontent berikut.
+                        while (candHead < https.size) {
+                            val h = https[candHead]
+                            if (h >= i) break
+                            if (i <= h + schemeLen(h) + 2000) {
+                                best = h
+                                witness = i
+                                break
+                            }
+                            candHead++
+                        }
+                    }
                     i++
                 }
-                c == '.' && scontents.isNotEmpty() -> {
+                c == '.' && sHead < scontents.size -> {
                     val extLen = when {
                         html.startsWith(".jpg", i) -> 4
                         html.startsWith(".jpeg", i) -> 5
@@ -344,26 +421,20 @@ object SocialMediaExtractor {
                         html.startsWith(".webp", i) -> 5
                         else -> 0
                     }
-                    var best = -1
-                    if (extLen > 0) {
-                        for (h in https) {
-                            val schemeLen =
-                                if (html.startsWith("https://", h)) 8 else 7
-                            val lo = maxOf(h + 1, i - 2008)
-                            val hi = h + schemeLen + 2000
-                            if (scontents.any { it in lo..hi }) {
-                                best = h
-                                break
-                            }
-                        }
-                    }
-                    if (best >= 0) {
+                    if (extLen > 0 && !known) recompute()
+                    if (extLen > 0 && best >= 0) {
                         var end = i + extLen
                         val cap = minOf(n, end + 2000)
                         while (end < cap && html[end] != '"') end++
                         out += html.substring(best, end)
                         https.clear()
                         scontents.clear()
+                        httpsHead = 0
+                        candHead = 0
+                        sHead = 0
+                        best = -1
+                        witness = -1
+                        known = true
                         i = end
                     } else {
                         i++
