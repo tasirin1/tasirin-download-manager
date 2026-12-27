@@ -4053,6 +4053,28 @@ class ServerSecurityTest {
             uriStamp, ServerSecurity.shareUriStamp("content://x/1", 11L, 5L, "a.mp4")))
         assertFalse(ServerSecurity.isShareStampMatch(
             uriStamp, ServerSecurity.shareUriStamp("content://x/1", 10L, 6L, "a.mp4")))
+        // Issue #3052: cap URI hasil query gagal (sentinel -1)
+        // gagal-tertutup seperti cap stat gagal -- tak cocok
+        // bahkan dengan dirinya sendiri, dan provider tanpa
+        // DATE_MODIFIED (mtime -1) tak melemah jadi ikatan
+        // ukuran+nama yang lolos timpa seukuran. Ekspektasi
+        // dibuktikan port-3052-share-uri-stamp.py.
+        assertEquals("uri:10:5:content://x/1:a.mp4", uriStamp)
+        val uriGagal = ServerSecurity.shareUriStamp("content://x/1", -1L, -1L, "")
+        assertFalse(ServerSecurity.isShareStampMatch(uriGagal, uriGagal))
+        val uriTanpaMtime = ServerSecurity.shareUriStamp("content://x/1", 10L, -1L, "a.mp4")
+        assertFalse(ServerSecurity.isShareStampMatch(uriTanpaMtime, uriTanpaMtime))
+        val uriTanpaSize = ServerSecurity.shareUriStamp("content://x/1", -1L, 5L, "a.mp4")
+        assertFalse(ServerSecurity.isShareStampMatch(uriTanpaSize, uriTanpaSize))
+        // Ukuran/mtime nol adalah nilai nyata, tetap cocok; nama
+        // ber-kolon tak menggeser posisi ukuran/mtime.
+        val uriNol = ServerSecurity.shareUriStamp("content://x/1", 0L, 0L, "a.mp4")
+        assertTrue(ServerSecurity.isShareStampMatch(uriNol, uriNol))
+        val uriKolon = ServerSecurity.shareUriStamp("content://x/1", 10L, 5L, "a:b:c.mp4")
+        assertTrue(ServerSecurity.isShareStampMatch(uriKolon, uriKolon))
+        // Format cap URI lama (URI di depan) gagal-tertutup.
+        val uriLama = "uri:content://x/1:10:5:a.mp4"
+        assertFalse(ServerSecurity.isShareStampMatch(uriLama, uriLama))
     }
 
     @Test

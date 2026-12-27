@@ -7044,7 +7044,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     /** Cap isi item contentUri (issue #2352): query SIZE/DISPLAY_NAME/
      *  DATE_MODIFIED provider; kolom yang tak disediakan provider
-     *  jatuh ke -1/kosong yang tetap deterministik. */
+     *  jatuh ke sentinel -1 yang gagal-tertutup di vonis cap
+     *  (issue #3052), bukan ikatan ukuran+nama saja. */
     private fun shareStampForUri(contentUri: String): String {
         val uri = contentUri.toUri()
         var size = -1L
@@ -7085,6 +7086,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val item = App.engine.items.value.find {
             it.id == id && it.state == DownloadState.COMPLETED
         } ?: return jsonResponse(JSONObject().put("ok", false).put("error", "file not found"))
+        // Berkas path yang sudah hilang/di luar root hanya akan
+        // menghasilkan tautan mati 404 saat dibuka (issue #3052):
+        // tolak saat dibuat, sejajar vonis serveShare.
+        if (!item.filePath.isNullOrEmpty()) {
+            val file = File(item.filePath)
+            val canon = runCatching { file.canonicalPath }.getOrNull()
+            if (!file.isFile || canon == null || !isFsPathAllowed(canon)) {
+                return jsonResponse(
+                    JSONObject().put("ok", false).put("error", "file not found")
+                )
+            }
+        }
         synchronized(shareLock) { pruneShares() }
         val token = UUID.randomUUID().toString().replace("-", "")
         val expiresAt = System.currentTimeMillis() + SHARE_TTL_MS
@@ -7098,11 +7111,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     ?: shareStampForUri(item.contentUri)
             else -> ""
         }
-        // Cap kosong = item tanpa lokasi yang bisa diikat isinya
-        // (issue #2991): tolak pembuatan, jangan cetak tautan
-        // 24 jam tanpa ikatan isi yang kelak bisa menyajikan
-        // path yang baru diperoleh item yang sama.
-        if (stamp.isEmpty()) {
+        // Cap yang tak bisa cocok dengan dirinya sendiri = item
+        // tanpa ikatan isi yang bisa diverifikasi (cap kosong,
+        // stat gagal, query URI sentinel -1; issue #3052): tolak
+        // pembuatan, jangan cetak tautan 24 jam yang mati saat
+        // dibuka atau menyajikan isi tanpa ikatan.
+        if (!ServerSecurity.isShareStampMatch(stamp, stamp)) {
             return jsonResponse(
                 JSONObject().put("ok", false)
                     .put("error", "file has no shareable location")

@@ -2981,12 +2981,18 @@ object ServerSecurity {
     fun shareContentStamp(inode: Long?, size: Long, mtime: Long, ctime: Long?): String =
         "${inode ?: -1}:$size:$mtime:${ctime ?: -1}"
 
-    /** Cap isi item contentUri (issue #2352): URI + ukuran + mtime +
+    /** Cap isi item contentUri (issue #2352): ukuran + mtime + URI +
      *  nama tampil. Tanpa ini tautan share item MediaStore/SAF tak
      *  terikat isi — isi di balik URI yang berganti selama TTL ikut
-     *  tersaji lewat tautan lama. Murni. */
+     *  tersaji lewat tautan lama. Ukuran/mtime ditaruh di depan
+     *  (issue #3052) agar vonis sentinel di [isShareStampMatch]
+     *  membaca posisinya persis: URI dan nama tampil sama-sama
+     *  bisa memuat titik dua sehingga format lama (URI di depan)
+     *  tak bisa diurai balik dengan pasti. Cap format lama yang
+     *  masih hidup di memori gagal-tertutup di vonis yang sama.
+     *  Murni. */
     fun shareUriStamp(uri: String, size: Long, mtime: Long, name: String): String =
-        "uri:$uri:$size:$mtime:$name"
+        "uri:$size:$mtime:$uri:$name"
 
     /** Ukuran satu jendela sampel isi cap share API <27. */
     private const val SHARE_SAMPLE_BYTES = 64L * 1024
@@ -3042,17 +3048,26 @@ object ServerSecurity {
      *  dirinya sendiri (issue #2870): tanpa identitas stat/hash,
      *  cap melemah jadi ukuran+mtime yang bisa dipertahankan
      *  penimpa in-place, jadi gagal-tertutup — pemilik membuat
-     *  tautan baru saat stat kembali sehat. Murni; nilai harapan
-     *  dibuktikan port Python 1:1. */
+     *  tautan baru saat stat kembali sehat. Cap URI hasil query
+     *  gagal (ukuran/mtime sentinel -1, issue #3052) gagal-
+     *  tertutup dengan cara yang sama: provider tanpa kolom
+     *  DATE_MODIFIED memberi mtime -1 sehingga ikatan tinggal
+     *  ukuran+nama dan timpa seukuran tak terdeteksi. Murni;
+     *  nilai harapan dibuktikan port Python 1:1. */
     fun isShareStampMatch(stored: String, current: String): Boolean {
         if (stored.isEmpty() || current.isEmpty()) return false
         if (stored != current) return false
-        if (!stored.startsWith("uri:")) {
-            val parts = stored.split(':')
-            if (parts.size == 4 || parts.size == 5) {
-                if (parts[0] == "-1" || parts[3] == "-1") return false
-                if (parts.size == 5 && parts[4] == "h-") return false
-            }
+        if (stored.startsWith("uri:")) {
+            val parts = stored.split(':', limit = 4)
+            if (parts.size < 4) return false
+            val size = parts[1].toLongOrNull() ?: return false
+            val mtime = parts[2].toLongOrNull() ?: return false
+            return size >= 0 && mtime >= 0
+        }
+        val parts = stored.split(':')
+        if (parts.size == 4 || parts.size == 5) {
+            if (parts[0] == "-1" || parts[3] == "-1") return false
+            if (parts.size == 5 && parts[4] == "h-") return false
         }
         return true
     }
