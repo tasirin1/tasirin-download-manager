@@ -3118,8 +3118,11 @@ class FileSaver(context: Context) {
                     // hanya catatannya yang dilupakan (issue #2748).
                     // Yatim terpotong SIZE barisnya masih 0 sedangkan
                     // berkasnya berisi, jadi tetap tersapu di bawah.
-                    if (!isSweepablePartial(f.name) &&
-                        dataRowProvesPublished(
+                    // Issue #2974: bukti DATA dinilai untuk nama
+                    // apa pun -- terbitan sah bernama akhiran .part
+                    // (clip.part) sebelumnya dilewati gerbang nama
+                    // lalu tersapu walau SIZE barisnya persis.
+                    if (dataRowProvesPublished(
                             mediaStoreDataRowSizes(f.absolutePath), f.length()
                         )
                     ) {

@@ -149,6 +149,11 @@ class FileSaverSweepTest {
         assertFalse(dataRowProvesPublished(listOf(null), 0L))
         assertFalse(dataRowProvesPublished(listOf(0L), 5000L))
         assertFalse(dataRowProvesPublished(emptyList(), 0L))
+        // Issue #2974: bukti yang sama berlaku untuk terbitan
+        // bernama clip.part (gerbang nama di sapuan dicabut);
+        // yatim .part terpotong SIZE-nya 0 tetap tak terbukti.
+        assertTrue(dataRowProvesPublished(listOf(5000L), 5000L))
+        assertFalse(dataRowProvesPublished(listOf(0L), 5000L))
         // Issue #2932 (port2932.py): bukti terbit di volume FAT
         // dinilai tak peka kapital, primer tetap persis.
         assertEquals(
