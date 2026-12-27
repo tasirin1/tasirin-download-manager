@@ -77,6 +77,10 @@ CODE_SUFFIXES = (
     ".rb", ".go", ".rs", ".php", ".pl", ".pm", ".c", ".h", ".cpp",
     ".cc", ".hpp", ".swift", ".cs", ".scala", ".groovy", ".lua",
     ".dart", ".vue", ".svelte", ".html", ".htm", ".css", ".scss",
+    # Skrip/konfigurasi tetangga (issue #3069).
+    ".ps1", ".psm1", ".bat", ".cmd", ".fish", ".awk", ".tf",
+    ".tfvars", ".nix", ".mk", ".cmake", ".spec", ".toml",
+    ".properties", ".lock", ".yml", ".yaml",
 )
 # Nama berkas berdampak build/rilis di direktori mana pun (issue
 # #2794): daftar nama persis di akar/app tak digeneralisasi ke
@@ -135,6 +139,14 @@ CODE_BASENAMES = {
     ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml",
     ".prettierrc", "babel.config.json", "detekt.yml",
     "detekt.yaml",
+    # Berdampak build/gerbang tetangga (issue #3069).
+    "pom.xml", "build.xml", "settings.xml", "Fastfile",
+    "Pluginfile", "Deliverfile", ".gitleaks.toml",
+    "sonar-project.properties", "codecov.yml", "renovate.json",
+    ".renovaterc", ".pre-commit-config.yaml", "lefthook.yml",
+    ".gitignore", ".dockerignore", ".npmrc", ".nvmrc",
+    ".tool-versions", "mise.toml", "Procfile", "PKGBUILD",
+    "uv.lock", ".prettierrc.json", ".babelrc",
 }
 _CODE_BASENAMES_RENDAH = {nama.lower() for nama in CODE_BASENAMES}
 
@@ -172,7 +184,12 @@ def _butuh_changelog(path: str) -> bool:
             or path.startswith(".buildkite/")
             or rendah.endswith((".dockerfile", ".containerfile",
                                  ".pro"))
-            or re.fullmatch(r"lint[.-].*\.xml", rendah)
+            or re.fullmatch(
+                r"(?:.*[-_])?lint(?:[-_].*)?\.xml", rendah)
+            or re.fullmatch(
+                r"\.(?:prettierrc|babelrc|eslintrc|stylelintrc)"
+                r"(\..+)?", rendah)
+            or "/.husky/" in path or path.startswith(".husky/")
             or "/src/" in path or path.startswith("src/")
             # buildSrc/fastlane/.cargo di modul mana pun (issue
             # #3024), bukan hanya di akar.
@@ -1218,6 +1235,29 @@ def _self_test() -> int:
                       ("deno.json", True),
                       (".cargo/config.toml", True),
                       ("lib/x.bzl", True),
+                      # Tetangga berdampak (issue #3069).
+                      ("x.ps1", True), ("x.bat", True),
+                      ("x.cmd", True), ("x.fish", True),
+                      ("x.awk", True), ("pom.xml", True),
+                      ("build.xml", True), ("settings.xml", True),
+                      ("Fastfile", True), ("Pluginfile", True),
+                      ("Deliverfile", True),
+                      (".gitleaks.toml", True),
+                      ("sonar-project.properties", True),
+                      ("codecov.yml", True), ("renovate.json", True),
+                      (".pre-commit-config.yaml", True),
+                      ("lefthook.yml", True),
+                      (".husky/pre-commit", True),
+                      (".gitignore", True), (".dockerignore", True),
+                      (".gitattributes", True), (".npmrc", True),
+                      (".nvmrc", True), (".tool-versions", True),
+                      ("mise.toml", True), ("main.tf", True),
+                      ("x.nix", True), ("Procfile", True),
+                      ("PKGBUILD", True), ("x.spec", True),
+                      ("x.mk", True), ("x.cmake", True),
+                      ("uv.lock", True), (".prettierrc.json", True),
+                      (".babelrc", True), ("my-lint.xml", True),
+                      ("lint_foo.xml", True),
                       ("lib/README.md", False),
                       ("LICENSE", False)):
         harap(f"cakupan {path}", _butuh_changelog(path), mau)

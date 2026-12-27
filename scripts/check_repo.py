@@ -271,34 +271,69 @@ def _langkah_workflow(data: dict) -> list:
     return langkah
 
 
-def _kondisi_mati(kondisi) -> bool:
+def _kondisi_mati(kondisi, data=None) -> bool:
     """True bila `if:` job/langkah tak pernah benar (issue #2492,
-    diperluas #2523): dinilai evaluator ekspresi atas semua skenario
-    event lazim — `false || false`, `!true || false`, `1 == 2`, dan
-    event_name dibandingkan ke event yang tak ada semuanya mati,
-    sedangkan kondisi berkonteks tak dikenal (env.*/needs.*) tetap
-    dihitung hidup (tak terbukti mati)."""
+    diperluas #2523 dan #3035): dinilai evaluator ekspresi atas
+    skenario event TRIGGER WORKFLOW ITU SENDIRI bila data workflow
+    diberikan — langkah publish di workflow push/PR/dispatch
+    ber-`if: github.event_name == 'schedule'` mati walau schedule
+    adalah event lazim di workflow lain. Tanpa data, skenario
+    generik event lazim dipakai. workflow_call mewarisi event
+    pemanggilnya, jadi dinilai atas skenario generik. Kondisi
+    berkonteks tak dikenal (env.*/needs.*) tetap hidup."""
     if kondisi is None:
         return False
-    skenario = [
-        _konteks_skenario(event, ref)
-        for event, ref in (
-            ("push", "refs/heads/main"),
-            ("pull_request", "refs/pull/1/merge"),
-            ("pull_request_target", "refs/heads/main"),
-            ("workflow_dispatch", "refs/heads/main"),
-            ("schedule", "refs/heads/main"),
-            ("issues", "refs/heads/main"),
-            ("workflow_run", "refs/heads/main"),
-            ("release", "refs/tags/v1"),
-        )
-    ]
+    generik = (
+        ("push", "refs/heads/main"),
+        ("pull_request", "refs/pull/1/merge"),
+        ("pull_request_target", "refs/heads/main"),
+        ("workflow_dispatch", "refs/heads/main"),
+        ("schedule", "refs/heads/main"),
+        ("issues", "refs/heads/main"),
+        ("workflow_run", "refs/heads/main"),
+        ("release", "refs/tags/v1"),
+    )
+    pemicu = _pemicu_nama(data) if isinstance(data, dict) else set()
+    if not pemicu or "workflow_call" in pemicu:
+        pasangan = list(generik)
+        if pemicu:
+            pasangan += [(e, "refs/heads/main") for e in sorted(pemicu)
+                         if e != "workflow_call"
+                         and e not in dict(generik)]
+    else:
+        ref_baku = dict(generik)
+        pasangan = [(e, ref_baku.get(e, "refs/heads/main"))
+                    for e in sorted(pemicu)]
     diperluas = []
-    for konteks in skenario:
-        if konteks["github.event_name"] in (
-                "pull_request", "pull_request_target"):
-            diperluas += _varian_pr(konteks)
+    for event, ref in pasangan:
+        konteks = _konteks_skenario(event, ref)
+        if event in ("pull_request", "pull_request_target"):
+            boleh, abaikan = _filter_cabang(data, event) \
+                if isinstance(data, dict) else (None, ())
+            diperluas += _varian_pr(konteks, boleh, abaikan)
+        elif event in ("push", "workflow_dispatch"):
+            # Ref push/dispatch dipilih pengirim: kesamaan ref
+            # tertentu tak terbukti mati (tag/cabang mana pun bisa
+            # memicu), kecuali filter branches: literal membatasinya.
+            boleh, abaikan = _filter_cabang(data, event) \
+                if isinstance(data, dict) else (None, ())
+            if boleh:
+                konteks["github.ref"] = _NilaiBebas(
+                    boleh=["refs/heads/" + x for x in boleh])
+                konteks["github.ref_name"] = _NilaiBebas(boleh=boleh)
+            else:
+                konteks["github.ref"] = _NilaiBebas(
+                    tuple("refs/heads/" + x for x in abaikan))
+                konteks["github.ref_name"] = _NilaiBebas(
+                    tuple(abaikan))
+            konteks["github.head_ref"] = ""
+            konteks["github.base_ref"] = ""
+            diperluas.append(konteks)
         else:
+            if event not in ("pull_request_review",
+                             "pull_request_review_comment"):
+                konteks["github.head_ref"] = ""
+                konteks["github.base_ref"] = ""
             diperluas.append(konteks)
     return all(_nilai_kondisi(kondisi, konteks) is False
                for konteks in diperluas)
@@ -327,12 +362,14 @@ def _langkah_hidup(data: dict) -> list:
     jobs = data.get("jobs")
     if isinstance(jobs, dict):
         for job in jobs.values():
-            if not isinstance(job, dict) or _kondisi_mati(job.get("if")) \
+            if not isinstance(job, dict) or _kondisi_mati(
+                    job.get("if"), data) \
                     or _coe_menetralkan(job.get("continue-on-error")):
                 continue
             for langkah in job.get("steps") or []:
                 if isinstance(langkah, dict) and not _kondisi_mati(
-                        langkah.get("if")) and not _coe_menetralkan(
+                        langkah.get("if"), data) \
+                        and not _coe_menetralkan(
                         langkah.get("continue-on-error")):
                     hidup.append(langkah)
     return hidup
@@ -349,16 +386,46 @@ def _pecah_shell(s: str) -> list:
     awal = 0
     i = 0
     kutip = None
+    ansi_c = False
+    dalam_substitusi = 0
     while i < len(s):
         c = s[i]
         if kutip:
-            if c == kutip and not (kutip == '"' and i > 0
-                                   and s[i - 1] == "\\"):
+            # Escape sungguhan (issue #3034): di dalam "..." dan
+            # $'...' backslash meng-escape karakter berikutnya,
+            # jadi "a\\" menutup kutipnya dan $'a\\'b' tidak;
+            # cek karakter-sebelum lama membalik keduanya.
+            if c == "\\" and (kutip == '"' or ansi_c):
+                i += 2
+                continue
+            if c == kutip:
                 kutip = None
+                ansi_c = False
             i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if s.startswith("$'", i):
+            kutip = "'"
+            ansi_c = True
+            i += 2
             continue
         if c in ("'", '"'):
             kutip = c
+            i += 1
+            continue
+        # Operator di dalam $(...) milik substitusi, bukan rantai
+        # luar (issue #3034): PERLU=$(a | jq '...') satu segmen.
+        if s.startswith("$(", i):
+            dalam_substitusi += 1
+            i += 2
+            continue
+        if dalam_substitusi:
+            if c == "(":
+                dalam_substitusi += 1
+            elif c == ")":
+                dalam_substitusi -= 1
             i += 1
             continue
         op = None
@@ -691,10 +758,15 @@ def _shell_hidup(run: str) -> str:
                     break
             if mati:
                 # Simpan hanya bagian sebelum exit bila ada perintah
-                # nyata di depannya pada baris yang sama.
+                # nyata di depannya pada baris yang sama. Segmen
+                # exec sendiri dieksekusi (issue #3075: exec bash
+                # skrip publish adalah invokasi sungguhan), jadi
+                # ia dipertahankan; yang mati hanya sesudahnya.
                 potong = _re_shell.search(
-                    r"(?:^|;|&&)\s*(?:exit|return|exec)(?:\s|$)", b)
-                if potong and b[:potong.start()].strip() not in (
+                    r"(?:^|;|&&)\s*(exit|return|exec)(?:\s|$)", b)
+                if potong and potong.group(1) == "exec":
+                    hidup.append(n)
+                elif potong and b[:potong.start()].strip() not in (
                         "", "true", ":"):
                     baris[n] = b[:potong.start()].rstrip(" ;&")
                     hidup.append(n)
@@ -753,14 +825,27 @@ def _buang_komentar_shell(baris: str) -> str:
     Tanpa ini substring gerbang yang dipindah ke komentar tetap
     terhitung bukti walau tak pernah dieksekusi."""
     kutip = None
+    ansi_c = False
     i = 0
     while i < len(baris):
         c = baris[i]
         if kutip:
-            if c == kutip and not (kutip == '"' and i > 0
-                                   and baris[i - 1] == "\\"):
+            # "a\\" # komentar dan $'a\\'b' # komentar (issue
+            # #3034): backslash di dalam "..."/$'...' meng-escape
+            # karakter berikutnya; cek karakter-sebelum lama
+            # mempertahankan komentarnya sebagai kode.
+            if c == "\\" and (kutip == '"' or ansi_c):
+                i += 2
+                continue
+            if c == kutip:
                 kutip = None
+                ansi_c = False
             i += 1
+            continue
+        if baris.startswith("$'", i):
+            kutip = "'"
+            ansi_c = True
+            i += 2
             continue
         if c in ("'", '"'):
             kutip = c
@@ -775,18 +860,210 @@ def _buang_komentar_shell(baris: str) -> str:
     return baris
 
 
+def _token_shell(s: str) -> list:
+    """Token shell kasar [(teks, awal, akhir)] sadar kutip/substitusi."""
+    import re as _re_tok_shell
+    return [(m.group(0), m.start(), m.end()) for m in _re_tok_shell.finditer(
+        r"\$\((?:[^()]|\([^()]*\))*\)|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\S+", s)]
+
+
+def _kepala_efektif(s: str):
+    """(kepala, token_sisa) sesudah pembungkus command/env/xargs/
+    nice/exec/timeout/sudo dan penugasan env (issue #3034):
+    `command echo x`, `env A=1 echo x`, `xargs echo x` berkepala
+    echo yang sama dengan bentuk polosnya."""
+    import re as _re_kepala
+    token = [t for t, _a, _b in _token_shell(s)]
+    i = 0
+    while i < len(token):
+        kepala = token[i].rsplit("/", 1)[-1].strip("'\"")
+        if _re_kepala.match(r"[A-Za-z_]\w*=", token[i]):
+            i += 1
+        elif kepala in ("command", "builtin", "exec", "nohup", "time",
+                        "sudo"):
+            i += 1
+            while i < len(token) and token[i].startswith("-"):
+                i += 2 if token[i] in ("-a", "-u") else 1
+        elif kepala in ("env", "nice", "stdbuf", "xargs", "timeout"):
+            i += 1
+            berargumen = {
+                "env": ("-u", "-C", "-S"), "nice": ("-n",),
+                "stdbuf": ("-o", "-e", "-i"),
+                "xargs": ("-I", "-L", "-P", "-s", "-d", "-a", "-E", "-n"),
+                "timeout": ("-k", "-s", "--kill-after", "--signal"),
+            }[kepala]
+            while i < len(token) and (
+                    token[i].startswith("-")
+                    or _re_kepala.match(r"[A-Za-z_]\w*=", token[i])):
+                i += 2 if token[i] in berargumen else 1
+            if kepala == "timeout" and i < len(token) and _re_kepala.fullmatch(
+                    r"\d+(?:\.\d+)?[smhd]?", token[i]):
+                i += 1
+        else:
+            break
+    if i >= len(token):
+        return "", []
+    return token[i].rsplit("/", 1)[-1].strip("'\""), token[i + 1:]
+
+
+def _isi_substitusi(s: str) -> list:
+    """Isi tiap $(...) dan `...` di segmen, sadar kutip/kurung."""
+    hasil = []
+    i, n = 0, len(s)
+    while i < n:
+        if s.startswith("$(", i) and not s.startswith("$((", i):
+            dalam, j, kutip = 1, i + 2, None
+            while j < n and dalam:
+                c = s[j]
+                if kutip:
+                    if c == "\\" and kutip == '"':
+                        j += 1
+                    elif c == kutip:
+                        kutip = None
+                elif c in ("'", '"'):
+                    kutip = c
+                elif s.startswith("$(", j) or c == "(":
+                    dalam += 1
+                    j += 1 if s.startswith("$(", j) else 0
+                elif c == ")":
+                    dalam -= 1
+                j += 1
+            if not dalam:
+                hasil.append(s[i + 2:j - 1])
+            i = max(j, i + 2)
+        elif s[i] == "`":
+            akhir = s.find("`", i + 1)
+            if akhir < 0:
+                break
+            hasil.append(s[i + 1:akhir])
+            i = akhir + 1
+        elif s[i] in ("'", '"'):
+            # Substitusi di dalam kutip ganda tetap dieksekusi;
+            # di dalam kutip tunggal tidak.
+            if s[i] == "'":
+                akhir = s.find("'", i + 1)
+                i = n if akhir < 0 else akhir + 1
+            else:
+                i += 1
+        else:
+            i += 1
+    return hasil
+
+
+def _segmen_kode(s: str) -> str:
+    """Satu segmen shell -> teks yang terbukti kode dieksekusi
+    (issue #3034). Segmen yang hanya mencetak/menyimpan teks
+    (echo/printf/true/:/false/print, penugasan/deklarasi, cat
+    herestring, grep atas /dev/null saja, jq berfilter string
+    literal, penugasan data gaya Python) menyumbang HANYA isi
+    substitusi perintahnya yang dinilai rekursif — needle di
+    teks yang dicetak/disimpan bukan bukti filter/perintah itu
+    jalan, walau dibungkus command/env/xargs atau substitusi
+    `echo "$(printf '%s' 'needle')"`. Filter jq sungguhan di
+    dalam substitusi penugasan tetap utuh."""
+    import re as _re_seg_kode
+    s = s.strip()
+    # Awalan blok dikupas, penugasan env TIDAK (issue #3034):
+    # _segmen_bersih memotong TARGET_SHA=$(saring_sha ...) di
+    # spasi dalam substitusi sehingga panggilannya hilang.
+    while True:
+        baru = _re_seg_kode.sub(
+            r"^(?:then|do|else)\s+|^[{(]\s*"
+            r"|^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)\s*\{\s*",
+            "", s)
+        if baru == s:
+            break
+        s = baru.strip()
+    if not s:
+        return ""
+    kepala, sisa = _kepala_efektif(s)
+
+    def hanya_substitusi():
+        return "; ".join(filter(None, (
+            _shell_kode(isi) for isi in _isi_substitusi(s))))
+
+    if kepala in ("echo", "printf", "true", ":", "false"):
+        return hanya_substitusi()
+    if _re_seg_kode.match(r"(?:print|puts|console\.log)\s*\(", s) \
+            or kepala in ("print", "puts"):
+        return hanya_substitusi()
+    if kepala in ("cat", "tee") and "<<<" in s:
+        return hanya_substitusi()
+    # Penugasan/deklarasi: nilainya data, substitusinya kode.
+    if _re_seg_kode.fullmatch(
+            r"(?:[A-Za-z_]\w*\+?=(?:'[^']*'|\"(?:[^\"\\]|\\.)*\""
+            r"|\$\((?:[^()]|\([^()]*\))*\)|[^\s'\"]*)\s*)+", s) \
+            or _re_seg_kode.match(r"[A-Za-z_]\w*\+?=\(", s) \
+            or _re_seg_kode.match(
+                r"(?:local|declare|typeset|export|readonly)\b", s):
+        return hanya_substitusi()
+    # Penugasan data gaya Python di heredoc interpreter:
+    # x = {"k": "needle"} / x = 'needle' tanpa panggilan.
+    cocok_py = _re_seg_kode.match(
+        r"(?:const|let|var)?\s*[A-Za-z_][\w.]*\s*=\s*(?!=)(.*)$",
+        s, _re_seg_kode.S)
+    if cocok_py and cocok_py.group(1)[:1] in ("'", '"', "{", "[",
+                                              "(", "0123456789"):
+        tanpa_string = _re_seg_kode.sub(
+            r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", "''",
+            cocok_py.group(1))
+        if "(" not in tanpa_string:
+            return hanya_substitusi()
+    # Baris data dict/list heredoc: "k": "needle", / 'needle',
+    if _re_seg_kode.fullmatch(
+            r"[A-Za-z_]\w*\s*:\s*(?:'[^']*'|\"(?:[^\"\\]|\\.)*\")\s*,?",
+            s) or _re_seg_kode.fullmatch(
+            r"(?:'[^']*'|\"(?:[^\"\\]|\\.)*\")\s*[:,]?\s*"
+            r"(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|[\d.]+|True|False|None)?"
+            r"\s*,?", s):
+        return hanya_substitusi()
+    if kepala in ("grep", "egrep", "fgrep", "rg"):
+        operand = [t for t in sisa if not t.startswith("-")]
+        # grep -F needle /dev/null: tak ada berkas yang dicari,
+        # needle hanya pola yang tak pernah cocok apa pun.
+        if "/dev/null" in operand and len(operand) <= 2:
+            return hanya_substitusi()
+    if kepala == "jq":
+        # Nilai --arg/--argjson adalah data, bukan filter; dan
+        # filter string literal ('"needle"') hanya mencetaknya.
+        bersih = _re_seg_kode.sub(
+            r"--arg(?:json)?\s+\S+\s+(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|\S+)",
+            "--arg", s)
+        _kep, sisa_jq = _kepala_efektif(bersih)
+        filter_jq = None
+        lewati = False
+        for tok in sisa_jq:
+            if lewati:
+                lewati = False
+                continue
+            if tok in ("-f", "--from-file", "--indent", "--seq",
+                       "--arg", "--argjson"):
+                lewati = tok != "--seq"
+                continue
+            if tok.startswith("-"):
+                continue
+            filter_jq = tok[1:-1] if len(tok) >= 2 and tok[0] in "'\"" \
+                and tok[-1] == tok[0] else tok
+            break
+        if filter_jq is not None and filter_jq.startswith('"'):
+            return hanya_substitusi()
+        return bersih
+    return s
+
+
 def _shell_kode(teks: str) -> str:
-    """Teks shell yang benar-benar kode dieksekusi (issue #3010):
-    komentar dibuang, badan heredoc data dibuang, dan segmen yang
-    hanya mencetak/menyimpan teks (echo/printf/true/:/print(),
-    penugasan string murni, deklarasi tanpa substitusi perintah)
-    dibuang — substring di dalamnya bukan bukti perintah/filter
-    itu jalan. Segmen ber-substitusi perintah dipertahankan karena
-    substitusinya memang dieksekusi (mis. filter jq di dalam
-    `PERLU=$(... | jq 'select(...)')`)."""
+    """Teks shell yang benar-benar kode dieksekusi (issue #3010,
+    diperluas #3034): komentar dibuang, badan heredoc data
+    dibuang, cabang case literal yang tak pernah cocok dibuang,
+    dan tiap segmen dinilai _segmen_kode — substring di teks
+    yang hanya dicetak/disimpan bukan bukti perintah/filter itu
+    jalan."""
+    import fnmatch as _fnmatch
     import re as _re_kode
     hasil = []
     delim_data = None
+    # Tumpukan case: (subjek_literal|None, cabang_mati)
+    tumpukan_case = []
     for mentah in teks.splitlines():
         if delim_data is not None:
             if mentah.strip() == delim_data:
@@ -805,26 +1082,61 @@ def _shell_kode(teks: str) -> str:
                                  "node", "ruby", "perl"):
                 delim_data = cocok_hd.group(2)
         segmen_simpan = []
-        for seg_teks, op in _pecah_shell(baris):
+        for seg_teks, _op in _pecah_shell(baris):
+            mentah_seg = seg_teks.strip()
+            target = mentah_seg
             s = _segmen_bersih(seg_teks)
             if not s:
                 continue
-            ada_substitusi = "$(" in s or "`" in s
-            kepala = s.split(None, 1)[0].rsplit("/", 1)[-1] \
-                .strip("'\"") if s.split() else ""
-            if not ada_substitusi and (
-                    kepala in ("echo", "printf", "true", ":", "false")
-                    or _re_kode.match(
-                        r"(?:print|puts|console\.log)\s*\(", s)
-                    or _re_kode.fullmatch(
-                        r"(?:[A-Za-z_]\w*\+?=(?:'[^']*'|\"[^\"]*\""
-                        r"|[^\s'\"]*)\s*)+", s)
-                    or _re_kode.match(r"[A-Za-z_]\w*\+?=\(", s)
-                    or _re_kode.match(
-                        r"(?:local|declare|typeset|export|readonly)\b",
-                        s)):
+            # case SUBJEK in [pola) perintah]
+            cocok_case = _re_kode.match(
+                r"case\s+(\S+)\s+in\b\s*(.*)$", mentah_seg,
+                _re_kode.S)
+            if cocok_case:
+                subjek = cocok_case.group(1).strip("'\"")
+                literal = subjek if "$" not in subjek \
+                    and "`" not in subjek else None
+                tumpukan_case.append([literal, False])
+                s = cocok_case.group(2).strip()
+                target = s
+                if not s:
+                    continue
+            if mentah_seg == "esac" or mentah_seg.startswith("esac "):
+                if tumpukan_case:
+                    tumpukan_case.pop()
                 continue
-            segmen_simpan.append(seg_teks.strip())
+            if tumpukan_case:
+                subjek, mati = tumpukan_case[-1]
+                # Awal cabang: pola) perintah — pola literal yang
+                # tak cocok subjek literal = cabang mati.
+                # Kepala cabang dinilai dari teks mentah:
+                # _segmen_bersih membuang ) ekor pola sebaris.
+                # Pola tak memuat spasi di luar kutip/|, jadi
+                # perintah badan case tak terbaca kepala cabang.
+                cocok_cabang = _re_kode.match(
+                    r"\(?\s*((?:'[^']*'|\"[^\"]*\""
+                    r"|[^()\s]|\s*\|\s*)+?)\)\s*(.*)$",
+                    target, _re_kode.S)
+                if cocok_cabang:
+                    pola = cocok_cabang.group(1).strip()
+                    if subjek is not None and "$" not in pola \
+                            and "`" not in pola:
+                        mati = not any(
+                            _fnmatch.fnmatchcase(
+                                subjek, p.strip().strip("'\""))
+                            for p in pola.split("|"))
+                    else:
+                        mati = False
+                    tumpukan_case[-1][1] = mati
+                    s = cocok_cabang.group(2).strip()
+                    target = s
+                    if not s:
+                        continue
+                if mati:
+                    continue
+            kode = _segmen_kode(target)
+            if kode:
+                segmen_simpan.append(kode)
         if segmen_simpan:
             hasil.append("; ".join(segmen_simpan))
     return "\n".join(hasil)
@@ -832,14 +1144,27 @@ def _shell_kode(teks: str) -> str:
 
 def _invokasi_publish(run: str) -> bool:
     """True bila run: benar-benar menjalankan skrip publish dan
-    kegagalannya menggagalkan langkah (issue #3010): bentuk echo,
-    komentar, dan `|| true` bukan invokasi. Dinilai dari bukti
+    kegagalannya menggagalkan langkah (issue #3010, diperluas
+    #3075): bentuk echo, komentar, dan `|| true` bukan invokasi,
+    sedangkan pembungkus timeout/env/nice/exec/command/nohup,
+    source/titik, path absolut atau berawalan workspace, dan
+    bash -c adalah invokasi sah yang sama. Dinilai dari bukti
     _run_nyata, jadi penelan kegagalan tetangga ikut tertutup."""
     import re as _re_pub
     nyata = _run_nyata({"jobs": {"j": {"steps": [{"run": run}]}}})
+    pembungkus = (
+        r"(?:(?:timeout\s+(?:-\S+(?:\s+\S+)?\s+)*\d+(?:\.\d+)?[smhd]?\s+)"
+        r"|(?:env\s+(?:[A-Za-z_]\w*=\S*\s+|-\S+\s+)*)"
+        r"|(?:nice\s+(?:-n\s+\S+\s+)?)"
+        r"|(?:stdbuf\s+(?:-\S+\s+)*)"
+        r"|(?:exec|command|builtin|nohup|time)\s+)*")
+    jalur = (
+        r'(?:\./|\$\{?GITHUB_WORKSPACE\}?/|/[^\s\'"]*/)?'
+        r"scripts/publish-audit-rilis\.sh\b")
     return bool(_re_pub.search(
-        r"(?:^|[;&|]\s*)(?:(?:bash|sh|dash)\s+(?:-\S+\s+)*)?"
-        r"(?:\./)?scripts/publish-audit-rilis\.sh\b",
+        r"(?:^|[;&|]\s*|['\"]\s*)" + pembungkus
+        + r"(?:(?:bash|sh|dash)\s+(?:-\S+\s+)*"
+        r"|(?:source|\.)\s+)?" + jalur,
         nyata, _re_pub.M))
 
 
@@ -1295,7 +1620,14 @@ _SKENARIO_PR = {
        for nama in ("check_suite", "check_run",
                     "repository_dispatch", "create", "deployment",
                     "deployment_status", "status", "page_build",
-                    "gollum", "public", "registry_package")},
+                    "gollum", "public", "registry_package",
+                    # Trigger konteks-dasar tetangga (issue #3068):
+                    # release/delete/label/milestone/project*/
+                    # branch_protection_rule berjalan di branch
+                    # dasar dengan secret tersedia.
+                    "release", "delete", "label", "milestone",
+                    "project", "project_card", "project_column",
+                    "branch_protection_rule")},
 }
 
 # Reusable workflow mewarisi event/ref pemanggilnya (issue #2786),
@@ -1658,6 +1990,15 @@ def _uji_gerbang_workflow() -> list:
     harap("reusable gerbang push polos", bool(wf("workflow_call", {
         **langkah_secret,
         "if": "github.event_name == 'push'"})), True)
+    # Trigger konteks-dasar tetangga (issue #3068).
+    for pemicu in ("release", "delete", "label", "milestone",
+                   "project", "project_card", "project_column",
+                   "branch_protection_rule"):
+        harap(f"{pemicu} tanpa gerbang",
+              bool(wf(pemicu, langkah_secret)), True)
+        harap(f"{pemicu} gerbang push",
+              bool(wf(pemicu, {**langkah_secret,
+                      "if": "github.event_name == 'push'"})), False)
     harap("reusable gerbang target", bool(wf("workflow_call", {
         **langkah_secret,
         "if": "github.event_name == 'pull_request_target'"})), True)
@@ -2145,6 +2486,37 @@ def _uji_gerbang_workflow() -> list:
             ("github.event_name == 'workflow_run'", False),
             ("env.X == 'true'", False), (None, False)):
         harap(f"mati {kondisi!r}", _kondisi_mati(kondisi), mati)
+    # Mati terhadap trigger workflow-nya sendiri (issue #3035).
+    wf_build = {"on": {"push": None, "pull_request": None,
+                       "workflow_dispatch": None}, "jobs": {}}
+    wf_audit = {"on": {"issues": None, "schedule": None}, "jobs": {}}
+    for nama, kondisi, data_wf, mati in (
+            ("publish schedule di build",
+             "github.event_name == 'schedule'", wf_build, True),
+            ("publish push di build",
+             "github.event_name == 'push'", wf_build, False),
+            ("publish bukan PR di build",
+             "github.event_name != 'pull_request'", wf_build, False),
+            ("audit push di audit-label",
+             "github.event_name == 'push'", wf_audit, True),
+            ("audit schedule di audit-label",
+             "github.event_name == 'schedule'", wf_audit, False),
+            ("ref tag di push bebas",
+             "github.ref == 'refs/tags/v1'", wf_build, False),
+            ("ref tag di audit-label",
+             "github.ref == 'refs/tags/v1'", wf_audit, True),
+            ("reusable schedule warisan",
+             "github.event_name == 'schedule'",
+             {"on": {"workflow_call": None}, "jobs": {}}, False),
+            ("env tak dikenal tetap hidup", "env.X == 'true'",
+             wf_build, False)):
+        harap("mati-trigger " + nama,
+              _kondisi_mati(kondisi, data_wf), mati)
+    harap("langkah mati-trigger bukan hidup", len(_langkah_hidup(
+        {"on": {"push": None}, "jobs": {"j": {"steps": [
+            {"name": "a", "if": "github.event_name == 'schedule'",
+             "run": "true"},
+            {"name": "b", "run": "true"}]}}})), 1)
     # Substring gerbang di komentar/echo/penugasan bukan kode
     # (issue #3010): matriks _shell_kode + invokasi publish.
     needle = 'select(.author_association == "OWNER")'
@@ -2162,6 +2534,40 @@ def _uji_gerbang_workflow() -> list:
             ("jq kondisi", "if ! jq -r '" + needle + "' x; then exit 1; fi",
              True),
             ("pagar dalam kutip", "jq -r 'test(\"#\") | " + needle + "'",
+             True),
+            # Varian tetangga cetak/simpan (issue #3034).
+            ("echo substitusi printf",
+             "echo \"$(printf '%s' '" + needle + "')\"", False),
+            ("cat herestring", "cat <<< '" + needle + "'", False),
+            ("command echo", "command echo '" + needle + "'", False),
+            ("env echo", "env X=1 echo '" + needle + "'", False),
+            ("xargs echo", "xargs echo '" + needle + "' </dev/null",
+             False),
+            ("grep devnull", "grep -F '" + needle + "' /dev/null",
+             False),
+            ("jq string literal", "jq -n '\"" + needle + "\"'", False),
+            ("jq arg data",
+             "jq -n --arg x '" + needle + "' '$x'", False),
+            ("heredoc python dict",
+             "python3 <<'PY'\nx = {'k': '" + needle + "'}\nPY",
+             False),
+            ("case mati sebaris",
+             "case x in y) jq '" + needle + "';; esac", False),
+            ("case mati multiline",
+             "case x in\n  y)\n    jq '" + needle + "'\n    ;;\nesac",
+             False),
+            ("komentar kutip escape", 'ls "a\\\\" # ' + needle, False),
+            ("komentar ansi-c", "ls $'a\\'b' # " + needle, False),
+            ("penugasan substitusi printf",
+             "X=$(printf '%s' '" + needle + "')", False),
+            ("jq herestring", "jq -r '" + needle + "' <<<\"$D\"",
+             True),
+            ("echo substitusi jq",
+             "echo \"$(printf '%s' \"$D\" | jq -r '" + needle
+             + "')\"", True),
+            ("case cocok",
+             "case x in x) jq '" + needle + "';; esac", True),
+            ("grep berkas", "grep -F '" + needle + "' data.json",
              True)):
         harap("shell_kode " + nama, needle in _shell_kode(teks), hidup)
     harap("shell_kode panjang variabel",
@@ -2176,7 +2582,26 @@ def _uji_gerbang_workflow() -> list:
              "bash scripts/publish-audit-rilis.sh || true", False),
             ("|| echo",
              "bash scripts/publish-audit-rilis.sh || echo gagal", False),
-            ("penugasan", "X=scripts/publish-audit-rilis.sh", False)):
+            ("penugasan", "X=scripts/publish-audit-rilis.sh", False),
+            # Pembungkus sah (issue #3075).
+            ("timeout", "timeout 600 bash scripts/"
+             "publish-audit-rilis.sh", True),
+            ("env", "env GH_SHA=x bash scripts/"
+             "publish-audit-rilis.sh", True),
+            ("source", "source scripts/publish-audit-rilis.sh", True),
+            ("titik", ". scripts/publish-audit-rilis.sh", True),
+            ("exec", "exec bash scripts/publish-audit-rilis.sh", True),
+            ("nice", "nice bash scripts/publish-audit-rilis.sh", True),
+            ("path workspace",
+             'bash "$GITHUB_WORKSPACE/scripts/'
+             'publish-audit-rilis.sh"', True),
+            ("path absolut",
+             "bash /home/runner/work/repo/scripts/"
+             "publish-audit-rilis.sh", True),
+            ("bash -c", "bash -c 'bash scripts/"
+             "publish-audit-rilis.sh'", True),
+            ("command", "command bash scripts/"
+             "publish-audit-rilis.sh", True)):
         harap("publish " + nama, _invokasi_publish(run), hidup)
     # Dependabot mati diam-diam (issue #3016).
     def dep(**ubah):
@@ -2206,6 +2631,31 @@ def _uji_gerbang_workflow() -> list:
             ("versi salah", {"version": 1, "updates": dep()["updates"]})):
         harap("dependabot " + nama,
               bool(_masalah_dependabot("d.yml", data)), True)
+    for nama, data in (
+            ("insecure allow", dep(**{
+                "insecure-external-code-execution": "allow"})),
+            ("cooldown raksasa", dep(cooldown={"default-days": 3650})),
+            ("cooldown patch raksasa", dep(cooldown={
+                "default-days": 7, "semver-patch-days": 3650})),
+            ("allow direct saja", dep(allow=[{
+                "dependency-name": "*", "dependency-type": "direct"}])),
+            ("allow patch saja", dep(allow=[{
+                "dependency-name": "*",
+                "update-types": ["version-update:semver-patch"]}])),
+            ("directory tanpa manifest", dep(directory="/scripts")),
+            ("cron tanpa cronjob",
+             dep(schedule={"interval": "cron"})),
+            ("day typo", dep(schedule={
+                "interval": "weekly", "day": "funday"})),
+            ("time typo", dep(schedule={
+                "interval": "weekly", "time": "99:99"})),
+            ("target-branch asing", dep(**{"target-branch": "xyz"})),
+            ("registries tak ada", dep(registries=["tidak-ada"])),
+            ("milestone asing", dep(milestone=99999))):
+        harap("dependabot " + nama,
+              bool(_masalah_dependabot("d.yml", data)), True)
+    harap("dependabot allow luas sah", bool(_masalah_dependabot(
+        "d.yml", dep(allow=[{"dependency-name": "*"}]))), False)
     harap("dependabot ignore spesifik sah", bool(_masalah_dependabot(
         "d.yml", dep(ignore=[{"dependency-name": "androidx.core",
                               "versions": [">= 1.20.0"]}]))), False)
@@ -2331,7 +2781,7 @@ def admin_consistency() -> Result:
             _shell_kode(_shell_hidup(str(s.get("run", ""))))
             for s in _langkah_hidup(audit_data))
         if 'test("^\\\\[audit\\\\]")' not in audit_run or \
-                'test("^audit[\\\\s-]+putaran\\\\b")' not in audit_run:
+                'test("^audit[\\\\s\\\\-\\u2013\\u2014\\u2011\\\\/_:.]+putaran\\\\b")' not in audit_run:
             problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit]' atau isi 'Audit Putaran' ternormalisasi wajib dikenali (issue #1989/#2969)")
         # Sidik teks bisa dipalsukan akun luar demi label
         # pengecualian stale (issue #2927): pelabelan wajib
@@ -2694,12 +3144,13 @@ def admin_consistency() -> Result:
         env_publish = None
         for job_pub in (build_data.get("jobs") or {}).values():
             if not isinstance(job_pub, dict) \
-                    or _kondisi_mati(job_pub.get("if")) \
+                    or _kondisi_mati(job_pub.get("if"), build_data) \
                     or _coe_menetralkan(job_pub.get("continue-on-error")):
                 continue
             for langkah_pub in job_pub.get("steps") or []:
                 if not isinstance(langkah_pub, dict) \
-                        or _kondisi_mati(langkah_pub.get("if")) \
+                        or _kondisi_mati(
+                            langkah_pub.get("if"), build_data) \
                         or _coe_menetralkan(
                             langkah_pub.get("continue-on-error")):
                     continue
@@ -2969,7 +3420,13 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
     ignore dependency-name '*', allow yang menyempit ke satu
     dependensi, ekosistem typo, dan directory tak ada semuanya
     mematikan PR update tanpa alarm CI — typo hanya terlihat di
-    tab Insights GitHub. Ekosistem repo ini terkunci gradle +
+    tab Insights GitHub. Pelemahan/penyempitan tetangga (issue
+    #3038): insecure-external-code-execution: allow, cooldown
+    raksasa, allow yang menyempit lewat dependency-type/
+    update-types, directory tanpa manifest ekosistemnya, jadwal
+    cron/day/time tak sah, dan rujukan target-branch/registries/
+    milestone tak dikenal ikut ditolak. Ekosistem repo ini
+    terkunci gradle +
     github-actions; menambah ekosistem baru wajib memperbarui
     gerbang ini sadar-sadar."""
     problems = []
@@ -3008,6 +3465,53 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
                 problems.append(
                     f"{rel}: directory {dir_eko!r} ekosistem "
                     f"{nama_eko} tak ada di repo (issue #3016)")
+        for dir_eko in direktori:
+            rel_dir = str(dir_eko).lstrip("/")
+            basis = ROOT / rel_dir if rel_dir else ROOT
+            if not basis.is_dir():
+                continue
+            if nama_eko == "gradle" and not any(
+                    (basis / nama).is_file() for nama in (
+                        "build.gradle.kts", "build.gradle",
+                        "settings.gradle.kts", "settings.gradle",
+                        "gradle/libs.versions.toml")):
+                problems.append(
+                    f"{rel}: directory {dir_eko!r} ekosistem gradle "
+                    "tanpa manifest Gradle - Dependabot tak "
+                    "menemukan dependensi di sana (issue #3038)")
+            if nama_eko == "github-actions" and rel_dir and not (
+                    basis / ".github/workflows").is_dir():
+                problems.append(
+                    f"{rel}: directory {dir_eko!r} ekosistem "
+                    "github-actions tanpa .github/workflows "
+                    "(issue #3038)")
+        if entri.get("insecure-external-code-execution") not in (
+                None, "deny"):
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} "
+                "insecure-external-code-execution="
+                f"{entri.get('insecure-external-code-execution')!r} "
+                "- kode eksternal tak tepercaya tak boleh jalan "
+                "saat update dependensi (issue #3038)")
+        if entri.get("target-branch") not in (None, "main"):
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} target-branch="
+                f"{entri.get('target-branch')!r} tak dikenal repo "
+                "ini (main) - typo hanya terlihat di Insights "
+                "(issue #3038)")
+        registri_dikenal = data_yaml.get("registries") or {}
+        for nama_reg in entri.get("registries") or []:
+            if not isinstance(registri_dikenal, dict) \
+                    or nama_reg not in registri_dikenal:
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} registries "
+                    f"{nama_reg!r} tak terdefinisi (issue #3038)")
+        if entri.get("milestone") is not None:
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} milestone="
+                f"{entri.get('milestone')!r} tak dikenal repo ini "
+                "- nomor tak terverifikasi hanya terlihat di "
+                "Insights (issue #3038)")
         jadwal = entri.get("schedule")
         interval = (jadwal.get("interval")
                     if isinstance(jadwal, dict) else None)
@@ -3015,6 +3519,28 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
             problems.append(
                 f"{rel}: ekosistem {nama_eko} schedule.interval "
                 f"{interval!r} tak sah (issue #3016)")
+        if isinstance(jadwal, dict):
+            if interval == "cron" and not jadwal.get("cronjob"):
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} schedule cron "
+                    "tanpa cronjob (issue #3038)")
+            if jadwal.get("day") is not None and str(
+                    jadwal["day"]).lower() not in (
+                    "monday", "tuesday", "wednesday", "thursday",
+                    "friday", "saturday", "sunday"):
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} schedule.day="
+                    f"{jadwal['day']!r} tak sah (issue #3038)")
+            waktu = jadwal.get("time")
+            if waktu is not None:
+                import re as _re_waktu
+                cocok_w = _re_waktu.fullmatch(
+                    r"(\d{1,2}):(\d{2})", str(waktu))
+                if not cocok_w or int(cocok_w.group(1)) > 23 \
+                        or int(cocok_w.group(2)) > 59:
+                    problems.append(
+                        f"{rel}: ekosistem {nama_eko} schedule.time="
+                        f"{waktu!r} tak sah (issue #3038)")
         batas_pr = entri.get("open-pull-requests-limit")
         if batas_pr is not None and (
                 not isinstance(batas_pr, int)
@@ -3034,12 +3560,21 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
                     "semua dependensi (issue #3016)")
         izinkan = entri.get("allow")
         if izinkan:
-            luas = any(
-                isinstance(a, dict) and (
-                    str(a.get("dependency-name", "")).strip()
-                    in ("*", "**")
-                    or a.get("dependency-type") == "all")
-                for a in izinkan)
+            def _luas(a):
+                if not isinstance(a, dict):
+                    return False
+                nama_luas = str(a.get(
+                    "dependency-name", "")).strip() in ("*", "**")
+                tipe_luas = a.get("dependency-type") in (None, "all")
+                jenis = a.get("update-types")
+                jenis_luas = jenis is None or (
+                    isinstance(jenis, list) and {
+                        "version-update:semver-major",
+                        "version-update:semver-minor",
+                        "version-update:semver-patch"} <= set(jenis))
+                return (nama_luas or a.get("dependency-type") == "all") \
+                    and tipe_luas and jenis_luas
+            luas = any(_luas(a) for a in izinkan)
             if not luas:
                 problems.append(
                     f"{rel}: ekosistem {nama_eko} allow menyempit "
@@ -3049,10 +3584,21 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
         hari = (cooldown.get("default-days")
                 if isinstance(cooldown, dict) else None)
         if not isinstance(hari, int) or isinstance(hari, bool) \
-                or hari < 3:
+                or hari < 3 or hari > 90:
             problems.append(
                 f"{rel}: ekosistem {nama_eko} "
-                "tanpa cooldown default-days >= 3 (issue #2928)")
+                "cooldown default-days wajib 3..90 hari - "
+                "cooldown raksasa mematikan Dependabot efektif "
+                "(issue #2928/#3038)")
+        if isinstance(cooldown, dict):
+            for kunci_cd in cooldown:
+                if kunci_cd not in ("default-days",
+                                    "semver-major-days",
+                                    "semver-minor-days",
+                                    "semver-patch-days"):
+                    problems.append(
+                        f"{rel}: ekosistem {nama_eko} cooldown "
+                        f"{kunci_cd!r} tak dikenal (issue #3038)")
         if isinstance(cooldown, dict):
             for kunci_semver in ("semver-major-days",
                                  "semver-minor-days",
@@ -3062,7 +3608,7 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
                 nilai_semver = cooldown[kunci_semver]
                 if not isinstance(nilai_semver, int) \
                         or isinstance(nilai_semver, bool) \
-                        or nilai_semver < 3 or (
+                        or nilai_semver < 3 or nilai_semver > 90 or (
                             kunci_semver == "semver-major-days"
                             and isinstance(hari, int)
                             and nilai_semver < hari):

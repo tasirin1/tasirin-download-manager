@@ -86,14 +86,19 @@ jobs:
           # agar "[Audit] " dan isi berawalan baris kosong tetap
           # dikenali, dan penulis wajib tepercaya agar sidik tak
           # bisa dipalsukan akun luar demi kebal stale.
-          # Normalisasi sidik (issue #2969, diperluas #3022):
+          # Normalisasi sidik (issue #2969, diperluas #3022/#3070):
+          # daftar bernomor/checkbox, coret/highlight, tag dan
+          # komentar HTML, emoji/shortcode, tabel, kurung renggang
+          # atau ganda, penekanan sebagian, dan pemisah en/em dash
+          # atau garis miring/titik dua/garis bawah/titik ikut
+          # dikenali; [auditor] dan Audit Putaran8 tetap ditolak.
           # varian dekat yang sah -- judul berawalan spasi/tab
           # sesudah [audit]/tanpa spasi, isi ber-BOM, spasi ganda,
           # penekanan markdown BERLAPIS (kutip+tebal, backtick,
           # penanda daftar), karakter lebar-nol, dan pemisah
           # strip Audit-Putaran -- tak boleh luput label hanya
           # karena format kecil.
-          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r 'def bersih: (def kupas: if test("^\\s*(\\*\\*|__|\\*|_|#+\\s*|>\\s*|`+|[-+]\\s+)") then sub("^\\s*(\\*\\*|__|\\*|_|#+\\s*|>\\s*|`+|[-+]\\s+)"; "") | kupas else . end; gsub("(?<a>audit)[\u200B\u200C\u200D\u2060\uFEFF]+(?<b>putaran)"; "\(.a) \(.b)"; "i") | gsub("[\uFEFF\u200B\u200C\u200D\u2060]"; "") | kupas | sub("^\\s+"; "") | ascii_downcase); .[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.title | bersih | test("^\\[audit\\]")) or ((.body // "") | bersih | test("^audit[\\s-]+putaran\\b"))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
+          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r 'def bersih: (def kupas: if test("^\\s*(<!--.*?-->|<[^>]+>|[-+*]\\s+\\[[ xX]?\\]\\s+|\\d+[.)]\\s+|:[a-z0-9_+-]+:\\s*|\\*\\*|__|~~|==|\\*|_|#+\\s*|>\\s*|`+|[-+*]\\s+|\\|\\s*|[^\\p{L}\\p{N}\\[\\s]+\\s*)") then sub("^\\s*(<!--.*?-->|<[^>]+>|[-+*]\\s+\\[[ xX]?\\]\\s+|\\d+[.)]\\s+|:[a-z0-9_+-]+:\\s*|\\*\\*|__|~~|==|\\*|_|#+\\s*|>\\s*|`+|[-+*]\\s+|\\|\\s*|[^\\p{L}\\p{N}\\[\\s]+\\s*)"; "") | kupas else . end; gsub("(?<a>audit)[\u200B\u200C\u200D\u2060\uFEFF]+(?<b>putaran)"; "\(.a) \(.b)"; "i") | gsub("[\uFEFF\u200B\u200C\u200D\u2060]"; "") | gsub("(\\*\\*|__|~~|==|`)"; "") | gsub("\\[\\s+"; "[") | gsub("\\s+\\]"; "]") | gsub("\\[\\[+"; "[") | gsub("\\]\\]+"; "]") | kupas | sub("^\\s+"; "") | ascii_downcase); .[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.title | bersih | test("^\\[audit\\]")) or ((.body // "") | bersih | test("^audit[\\s\\-\u2013\u2014\u2011\\/_:.]+putaran\\b"))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
             echo "::error::Gagal menyaring issue audit - pelabelan audit dibatalkan."
             exit 1
           fi

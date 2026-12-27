@@ -133,7 +133,15 @@ def _ekor_luas(teks: str, grup: bool = True) -> bool:
         if cocok:
             if cocok.group(2) is not None and cocok.group(2) == "":
                 return True
-            total += int(cocok.group(2) or cocok.group(1) or 0)
+            # Kuantifier berdigit raksasa (issue #3074): int()
+            # atas >4300 digit meledak ValueError, bukan vonis.
+            # Kapasitas di atas enam digit pasti luas; nol depan
+            # dibuang dulu agar {0,000...005} tetap sempit.
+            digit = (cocok.group(2) or cocok.group(1)
+                     or "0").lstrip("0") or "0"
+            if len(digit) > 6:
+                return True
+            total += int(digit)
             i += cocok.end()
         elif i < n and teks[i] == "?":
             total += 1
@@ -152,6 +160,11 @@ def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
     (sintaks khusus Java) — pemanggil gagal-tertutup. Murni."""
     try:
         terkompilasi = re.compile(pola.replace(r"\z", r"\Z"))
+    except ValueError:
+        # Kuantifier berdigit >4300 meledakkan int() di dalam
+        # re.compile sendiri (issue #3074): kapasitasnya pasti
+        # luas, vonisnya universal, bukan traceback.
+        return True
     except re.error:
         return None
     sampel = SAMPEL_UNIVERSAL.get(kunci, SAMPEL_UNIVERSAL["group"])
@@ -766,6 +779,17 @@ def _self_test() -> int:
                 print(f"SELF TEST GAGAL: {nama} -> {dapat} (harap {mau})",
                       file=sys.stderr)
                 gagal += 1
+        # Kuantifier raksasa bervonis luas, bukan ValueError
+        # (issue #3074); nol depan panjang tetap sempit.
+        if not _pola_universal(
+                "org\\..{0," + "9" * 5000 + "}", "group"):
+            print("SELF TEST GAGAL: kuantifier raksasa tak luas",
+                  file=sys.stderr)
+            gagal += 1
+        if _ekor_luas(".{0," + "0" * 5000 + "5}"):
+            print("SELF TEST GAGAL: kuantifier nol depan luas",
+                  file=sys.stderr)
+            gagal += 1
         # Duplikat verify-signatures false sesudah yang true.
         (akar_tmp / "meta.xml").write_text(
             kepala.replace(

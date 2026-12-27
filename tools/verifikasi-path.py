@@ -1684,6 +1684,27 @@ def cek_uji_baru(peringatan, diff):
                         "(aturan: uji logika murni baru)" % nama)
 
 
+def _extract_padat(baris) -> bool:
+    """True bila extract.js tampak ter-minify (issue #3071):
+    baris maks > 1000, rata-rata seluruh baris > 200, atau
+    baris kode saja (bukan kosong/komentar) ber-rata-rata atau
+    median > 200 / persentil-90 > 300 — padding komentar tak
+    bisa mengencerkan ketiganya. Warisan: rata-rata kode 43,
+    median 39, p90 75."""
+    if max(len(b) for b in baris) > 1000:
+        return True
+    if sum(len(b) for b in baris) / len(baris) > 200:
+        return True
+    kode = sorted(
+        len(b) for b in baris
+        if b.strip() and not b.strip().startswith(("//", "/*", "*")))
+    if not kode:
+        return True
+    median = kode[(len(kode) - 1) // 2]
+    p90 = kode[min(len(kode) - 1, int(len(kode) * 0.9 + 0.5) - 1)]
+    return (sum(kode) / len(kode) > 200 or median > 200
+            or p90 > 300)
+
 def cek_remote_dm(gagal):
     src = baca("remote.src.html")
     if not src:
@@ -1730,11 +1751,12 @@ def cek_remote_dm(gagal):
             baris = f.read().splitlines()
         if len(baris) < 5:
             gagal.append("assets/extract.js tampak di-minify satu baris (pemicu Wacatac) — wajib readable")
-        elif baris and (max(len(b) for b in baris) > 1000
-                        or sum(len(b) for b in baris) / len(baris) > 200):
-            # Kepadatan baris (issue #3026), sejajar cek-cepat.sh:
-            # minifikasi 5-20 baris raksasa lolos hitungan baris
-            # dan ambang maks lama 5000.
+        elif baris and _extract_padat(baris):
+            # Kepadatan baris (issue #3026, diperluas #3071),
+            # sejajar cek-cepat.sh: minifikasi 5-20 baris raksasa
+            # lolos hitungan baris, dan rata-rata seluruh baris
+            # bisa diencerkan padding komentar sehingga baris
+            # kode saja yang dinilai rata-rata/median/p90-nya.
             gagal.append("assets/extract.js tampak di-minify (baris maks/rata-rata terlalu padat, pemicu Wacatac) — pecah readable")
     except OSError:
         # Hilang/tak terbaca adalah vonis, bukan lolos diam-diam
