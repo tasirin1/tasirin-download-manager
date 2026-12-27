@@ -4922,13 +4922,17 @@ class FileSaver(context: Context) {
         val col = collection ?: MediaStore.Downloads.EXTERNAL_CONTENT_URI
         return runCatching {
             val resolver = appContext.contentResolver
-            // Nama sefolder saja yang diambil (seleksi folder),
-            // bukan seluruh koleksi. Issue #2976: COLLATE NOCASE hanya ASCII, jadi nama
-            // sefolder diambil sekali lalu dibandingkan ignoreCase
-            // penuh di Kotlin (Éclair.mp4 vs éclair.mp4 di FAT
-            // adalah nama yang sama). Kursor null gagal-tertutup
-            // lewat getOrElse (issue #2538).
-            val (selection, relArgs) = mediaStoreNameSelection(relativePath)
+            // Nama berawalan stem kandidat di folder tujuan saja
+            // yang diambil (seleksi nama + folder), bukan seluruh
+            // koleksi -- relativePath null dulu mengkueri semua
+            // baris koleksi tiap publish (issue #3039). Issue
+            // #2976: COLLATE NOCASE hanya ASCII, jadi baris hasil
+            // saringan LIKE dibandingkan ignoreCase penuh di
+            // Kotlin (Éclair.mp4 vs éclair.mp4 di FAT adalah nama
+            // yang sama). Kursor null gagal-tertutup lewat
+            // getOrElse (issue #2538).
+            val (selection, relArgs) =
+                mediaStoreNameSelection(relativePath, fileName)
             val cursor = resolver.query(
                 col,
                 arrayOf(
@@ -6616,30 +6620,56 @@ internal fun ensureDirSegments(root: File, segments: List<String>): Boolean {
     return true
 }
 
-/** Seleksi kueri keunikan MediaStore (issue #2538, murni): nama dan
- *  folder dibandingkan COLLATE NOCASE (volume FAT tak peka kapital),
- *  akar volume (relativePath kosong) cocok dengan RELATIVE_PATH
- *  kosong/null/'/' — bukan '/' saja yang tak pernah cocok. Argumen
- *  folder dikembalikan terpisah; null = seluruh koleksi. */
+/** Pola LIKE nama kandidat keunikan MediaStore (issue
+ *  #3039, murni): semua kandidat FileNames.unique berawalan
+ *  stem nama (nama itu sendiri dan varian "stem (n).ext",
+ *  termasuk kandidat terpotong batas byte yang tetap
+ *  berawalan stem), jadi awalan stem yang dibatasi 32 char
+ *  + '%' adalah saringan atas yang aman -- baris yang bisa
+ *  bertabrakan selalu lolos, sisanya tak dimuat. Non-ASCII
+ *  menjadi wildcard satu karakter (kapital Unicode dinilai
+ *  ignoreCase di Kotlin, issue #2976). */
+internal fun mediaStoreNameLikePattern(fileName: String): String {
+    val dot = fileName.lastIndexOf('.')
+    val base = if (dot > 0) fileName.substring(0, dot) else fileName
+    return likePatternEscaped(base.take(32)) + "%"
+}
+
+/** Seleksi kueri keunikan MediaStore (issue #2538/#3039,
+ *  murni): nama dipersempit pola awalan stem kandidat dan
+ *  folder dibandingkan LIKE (volume FAT tak peka kapital),
+ *  akar volume (relativePath kosong) cocok dengan
+ *  RELATIVE_PATH kosong/null/'/' -- bukan '/' saja yang tak
+ *  pernah cocok. relativePath null berarti seluruh koleksi
+ *  secara folder, tetapi tetap dipersempit pola nama --
+ *  dulu seleksi null memuat SELURUH koleksi ke memori tiap
+ *  publish. Argumen dikembalikan terpisah; seleksi tak
+ *  pernah null. */
 internal fun mediaStoreNameSelection(
-    relativePath: String?
-): Pair<String?, List<String>> {
+    relativePath: String?,
+    fileName: String
+): Pair<String, List<String>> {
     // Issue #2976: nama tak lagi disaring COLLATE NOCASE (hanya
-    // ASCII); seleksi ini hanya mempersempit ke folder tujuan,
-    // nama + folder akhir dinilai ignoreCase di Kotlin.
-    if (relativePath == null) return null to emptyList()
+    // ASCII); seleksi ini hanya mempersempit ke kandidat
+    // berawalan stem di folder tujuan, nama + folder akhir
+    // dinilai ignoreCase di Kotlin.
+    val nameSelection = "_display_name LIKE ? ESCAPE '\\'"
+    val nameArg = mediaStoreNameLikePattern(fileName)
+    if (relativePath == null) return nameSelection to listOf(nameArg)
     val rel = relativePath.trim('/')
     if (rel.isEmpty()) {
-        return "(relative_path='' OR relative_path IS NULL" +
-            " OR relative_path='/')" to emptyList()
+        return nameSelection +
+            " AND (relative_path='' OR relative_path IS NULL" +
+            " OR relative_path='/')" to listOf(nameArg)
     }
     // Bentuk tanpa garis miring ekor ikut cocok (issue #2576):
     // baris lama provider bisa menyimpan relative_path='Movies'
     // dan folder yang sama tak boleh lolos sebagai nama bebas.
     // LIKE + wildcard non-ASCII untuk kapital Unicode (#2976).
-    return "(relative_path LIKE ? ESCAPE '\\'" +
+    return nameSelection +
+        " AND (relative_path LIKE ? ESCAPE '\\'" +
         " OR relative_path LIKE ? ESCAPE '\\')" to
-        listOf(likePatternEscaped("$rel/"), likePatternEscaped(rel))
+        listOf(nameArg, likePatternEscaped("$rel/"), likePatternEscaped(rel))
 }
 
 /** Baris MediaStore berada di folder tujuan (issue #2976,

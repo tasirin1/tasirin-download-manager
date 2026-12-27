@@ -939,23 +939,33 @@ class VolumePathsTest {
     @Test
     fun `mediaStoreNameSelection akar volume dan nocase`() {
         // Issue #2538; ekspektasi port Python 1:1 (/tmp/port_2538.py).
-        // Issue #2976: seleksi hanya folder; nama dinilai
-        // ignoreCase Unicode di Kotlin, bukan COLLATE NOCASE.
+        // Issue #2976: nama akhir dinilai ignoreCase Unicode di
+        // Kotlin, bukan COLLATE NOCASE. Issue #3039: seleksi
+        // selalu dipersempit pola awalan stem kandidat --
+        // relativePath null tak lagi memuat seluruh koleksi.
+        // Ekspektasi pola: port-storage-maraton10.py (sqlite3).
         assertEquals(
-            null to emptyList<String>(),
-            mediaStoreNameSelection(null)
+            "_display_name LIKE ? ESCAPE '\\'" to listOf("film%"),
+            mediaStoreNameSelection(null, "film.mp4")
         )
-        val root = mediaStoreNameSelection("")
-        assertTrue(root.first?.contains("relative_path IS NULL") == true)
-        assertEquals(emptyList<String>(), root.second)
+        val root = mediaStoreNameSelection("", "film.mp4")
+        assertTrue(root.first.contains("relative_path IS NULL"))
+        assertEquals(listOf("film%"), root.second)
         // Issue #2576: bentuk RELATIVE_PATH tanpa garis miring ekor
         // ikut cocok; ekspektasi port Python 1:1
         // (audit-dm-20261225-2/port-2576.py).
         assertEquals(
-            "(relative_path LIKE ? ESCAPE '\\'" +
+            "_display_name LIKE ? ESCAPE '\\' AND " +
+                "(relative_path LIKE ? ESCAPE '\\'" +
                 " OR relative_path LIKE ? ESCAPE '\\')" to
-                listOf("Movies/", "Movies"),
-            mediaStoreNameSelection("/Movies/")
+                listOf("film%", "Movies/", "Movies"),
+            mediaStoreNameSelection("/Movies/", "film.mp4")
+        )
+        assertEquals("D\\_wn\\%load%", mediaStoreNameLikePattern("D_wn%load.mp4"))
+        assertEquals("_clair%", mediaStoreNameLikePattern("éclair.mp4"))
+        assertEquals(
+            "Download_%",
+            mediaStoreNameLikePattern("Download\uD83C\uDFAC.mp4")
         )
         assertTrue(mediaStoreRowInFolder("movies/", "Movies"))
         assertTrue(mediaStoreRowInFolder("Été/", "été"))
