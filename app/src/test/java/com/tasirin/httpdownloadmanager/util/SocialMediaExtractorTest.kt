@@ -1519,6 +1519,32 @@ class SocialMediaExtractorTest {
                 "ytInitialPlayerResponse = {".repeat(5000)
             )
         )
+        // Scanner judul linear (issue #3066): pola awal rapat
+        // tanpa penutup sah berhenti linear dengan null, dan
+        // semantik regex lama dipertahankan (apostrof utuh,
+        // tag kosong menyeberang ke penutup berikutnya).
+        assertEquals(
+            null,
+            SocialMediaExtractor.extractSetVideoTitle(
+                "setVideoTitle('".repeat(8000) + "a".repeat(3000)
+            )
+        )
+        assertEquals(
+            null,
+            SocialMediaExtractor.extractTitleTag("<title>".repeat(8000))
+        )
+        assertEquals(
+            "It's ok",
+            SocialMediaExtractor.extractSetVideoTitle(
+                "setVideoTitle('It's ok');"
+            )
+        )
+        assertEquals(
+            "</title><title>X",
+            SocialMediaExtractor.extractTitleTag(
+                "<title></title><title>X</title>"
+            )
+        )
     }
 
     @Test
