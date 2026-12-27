@@ -564,6 +564,37 @@ class ServerSecurityTest {
             "?mytoken%20=SECRET123",
             ServerSecurity.redactQueryForLog("?mytoken%20=SECRET123")
         )
+        // Issue #2990: nama rahasia >128 karakter berpemisah
+        // khusus-supplemental sebelumnya lolos karena pencarian
+        // pemisah berhenti di karakter ke-128 dan posisi
+        // berikutnya tak pernah jadi awal nama. Ekspektasi
+        // dibuktikan port-2990-long-secret-name.py.
+        val longToken = "a".repeat(134) + "_token"
+        assertEquals(
+            "?$longToken%09=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog(
+                "?$longToken%09=ZZQVAL99&b=2"
+            )
+        )
+        assertEquals(
+            "?$longToken%20%3D<redacted>",
+            ServerSecurity.redactQueryForLog(
+                "?$longToken%20%3DZZQVAL99"
+            )
+        )
+        // Nama hitung dan nama jinak sepanjang itu tetap tampil.
+        val longCount = "a".repeat(134) + "_token_count"
+        assertEquals(
+            "?$longCount%09=3&b=2",
+            ServerSecurity.redactQueryForLog("?$longCount%09=3&b=2")
+        )
+        val longBenign = "a".repeat(140) + "_note"
+        assertEquals(
+            "?$longBenign%09=hello&b=2",
+            ServerSecurity.redactQueryForLog(
+                "?$longBenign%09=hello&b=2"
+            )
+        )
     }
 
     @Test

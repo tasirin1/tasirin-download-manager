@@ -687,7 +687,9 @@ object ServerSecurity {
      *  kelas nama rakus menelan `%20` lalu vonis callback menolak
      *  nama ber-spasi tanpa mencoba nama yang lebih pendek.
      *  Pemindai manual ini mencoba tiap titik pisah nama/pemisah
-     *  (terpendek dulu, nama maks 128 karakter) dan memvonis nama
+     *  (terpendek dulu, sampai akhir run nama -- plafon 128
+     *  karakter sebelumnya meloloskan nama rahasia yang lebih
+     *  panjang dari itu, issue #2990) dan memvonis nama
      *  hasil decode dengan pola yang sama persis, jadi penjaga
      *  hitung tetap berlaku. Hanya bentuk ber-`%`/`+` yang
      *  disentuh; bentuk polos tetap urusan pola utama. Nilai
@@ -705,8 +707,7 @@ object ServerSecurity {
                 var runEnd = i
                 while (runEnd < text.length && isLogNameChar(text[runEnd])) runEnd++
                 var j = i + 1
-                val maxNameEnd = minOf(runEnd, i + 128)
-                while (j <= maxNameEnd && !consumed) {
+                while (j <= runEnd && !consumed) {
                     val sepEnd = logSeparatorEnd(text, j)
                     if (sepEnd >= 0) {
                         val rawName = text.substring(i, j)
