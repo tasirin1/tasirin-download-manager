@@ -451,12 +451,17 @@ class ServerSecurityTest {
             // Tahap URI tak menyamarkan ulang penanda hasil
             // tahap nama-nilai sampai menelan ekor jinak;
             // ekor menempel pada penanda tetap tersamar.
+            // Sejak #2989 ekor menempel itu tersamar di tahap
+            // tertanam sendiri (nilai telanjang tak lagi
+            // berhenti di kurung sudut), jadi ekor jinak
+            // sesudah spasi tampil -- ekspektasi lama yang
+            // menelannya bergantung pada pemindai tahap URI.
             "note: token:=\"abc123hash\" end" to
                 "note: token:=\"<redacted>\" end",
             "note: next=token:\"abc123hash\".mp4 end" to
                 "note: next=token:\"<redacted>\".mp4 end",
             "note: token:=<redacted>abc123hash end" to
-                "note: token:=<redacted>"
+                "note: token:=<redacted> end"
         )
         for ((input, expected) in cases) {
             assertEquals(
