@@ -537,10 +537,10 @@ class SettingsActivity : AppCompatActivity() {
     private fun AlertDialog.Builder.showOnce(): AlertDialog? {
         val updateFlow =
             com.tasirin.httpdownloadmanager.util.UpdateFlow
-        if (com.tasirin.httpdownloadmanager.util.dialogSlotAction(
+        if (updateFlow.dialogSlotAction(
                 activeSettingsDialog?.isShowing == true,
                 updateFlow.isDialogShowingOn(this@SettingsActivity)
-            ) == com.tasirin.httpdownloadmanager.util.DialogSlotAction.QUEUE
+            ) == com.tasirin.httpdownloadmanager.util.UpdateFlow.DialogSlotAction.QUEUE
         ) {
             return null
         }
