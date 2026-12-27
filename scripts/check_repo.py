@@ -758,10 +758,15 @@ def _shell_hidup(run: str) -> str:
                     break
             if mati:
                 # Simpan hanya bagian sebelum exit bila ada perintah
-                # nyata di depannya pada baris yang sama.
+                # nyata di depannya pada baris yang sama. Segmen
+                # exec sendiri dieksekusi (issue #3075: exec bash
+                # skrip publish adalah invokasi sungguhan), jadi
+                # ia dipertahankan; yang mati hanya sesudahnya.
                 potong = _re_shell.search(
-                    r"(?:^|;|&&)\s*(?:exit|return|exec)(?:\s|$)", b)
-                if potong and b[:potong.start()].strip() not in (
+                    r"(?:^|;|&&)\s*(exit|return|exec)(?:\s|$)", b)
+                if potong and potong.group(1) == "exec":
+                    hidup.append(n)
+                elif potong and b[:potong.start()].strip() not in (
                         "", "true", ":"):
                     baris[n] = b[:potong.start()].rstrip(" ;&")
                     hidup.append(n)
@@ -1139,14 +1144,27 @@ def _shell_kode(teks: str) -> str:
 
 def _invokasi_publish(run: str) -> bool:
     """True bila run: benar-benar menjalankan skrip publish dan
-    kegagalannya menggagalkan langkah (issue #3010): bentuk echo,
-    komentar, dan `|| true` bukan invokasi. Dinilai dari bukti
+    kegagalannya menggagalkan langkah (issue #3010, diperluas
+    #3075): bentuk echo, komentar, dan `|| true` bukan invokasi,
+    sedangkan pembungkus timeout/env/nice/exec/command/nohup,
+    source/titik, path absolut atau berawalan workspace, dan
+    bash -c adalah invokasi sah yang sama. Dinilai dari bukti
     _run_nyata, jadi penelan kegagalan tetangga ikut tertutup."""
     import re as _re_pub
     nyata = _run_nyata({"jobs": {"j": {"steps": [{"run": run}]}}})
+    pembungkus = (
+        r"(?:(?:timeout\s+(?:-\S+(?:\s+\S+)?\s+)*\d+(?:\.\d+)?[smhd]?\s+)"
+        r"|(?:env\s+(?:[A-Za-z_]\w*=\S*\s+|-\S+\s+)*)"
+        r"|(?:nice\s+(?:-n\s+\S+\s+)?)"
+        r"|(?:stdbuf\s+(?:-\S+\s+)*)"
+        r"|(?:exec|command|builtin|nohup|time)\s+)*")
+    jalur = (
+        r'(?:\./|\$\{?GITHUB_WORKSPACE\}?/|/[^\s\'"]*/)?'
+        r"scripts/publish-audit-rilis\.sh\b")
     return bool(_re_pub.search(
-        r"(?:^|[;&|]\s*)(?:(?:bash|sh|dash)\s+(?:-\S+\s+)*)?"
-        r"(?:\./)?scripts/publish-audit-rilis\.sh\b",
+        r"(?:^|[;&|]\s*|['\"]\s*)" + pembungkus
+        + r"(?:(?:bash|sh|dash)\s+(?:-\S+\s+)*"
+        r"|(?:source|\.)\s+)?" + jalur,
         nyata, _re_pub.M))
 
 
@@ -2564,7 +2582,26 @@ def _uji_gerbang_workflow() -> list:
              "bash scripts/publish-audit-rilis.sh || true", False),
             ("|| echo",
              "bash scripts/publish-audit-rilis.sh || echo gagal", False),
-            ("penugasan", "X=scripts/publish-audit-rilis.sh", False)):
+            ("penugasan", "X=scripts/publish-audit-rilis.sh", False),
+            # Pembungkus sah (issue #3075).
+            ("timeout", "timeout 600 bash scripts/"
+             "publish-audit-rilis.sh", True),
+            ("env", "env GH_SHA=x bash scripts/"
+             "publish-audit-rilis.sh", True),
+            ("source", "source scripts/publish-audit-rilis.sh", True),
+            ("titik", ". scripts/publish-audit-rilis.sh", True),
+            ("exec", "exec bash scripts/publish-audit-rilis.sh", True),
+            ("nice", "nice bash scripts/publish-audit-rilis.sh", True),
+            ("path workspace",
+             'bash "$GITHUB_WORKSPACE/scripts/'
+             'publish-audit-rilis.sh"', True),
+            ("path absolut",
+             "bash /home/runner/work/repo/scripts/"
+             "publish-audit-rilis.sh", True),
+            ("bash -c", "bash -c 'bash scripts/"
+             "publish-audit-rilis.sh'", True),
+            ("command", "command bash scripts/"
+             "publish-audit-rilis.sh", True)):
         harap("publish " + nama, _invokasi_publish(run), hidup)
     # Dependabot mati diam-diam (issue #3016).
     def dep(**ubah):
