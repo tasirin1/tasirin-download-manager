@@ -152,6 +152,15 @@ ex="app/src/main/assets/extract.js"
 if [ -f "$ex" ]; then
   lines=$(wc -l < "$ex" | tr -d ' ')
   if [ "${lines:-0}" -lt 5 ]; then echo "GAGAL: $ex tampak di-minify satu baris (pemicu Wacatac)"; gagal=1; fi
+  # Kepadatan baris (issue #3026): hitungan baris saja lolos oleh
+  # minifikasi 5-20 baris raksasa. Berkas readable saat ini 180
+  # baris, maks 122 char, rata-rata 51 char; ambang maks 1000 /
+  # rata-rata 200 memberi margin besar tanpa menerima blob.
+  stats=$(awk '{ s += length; if (length > m) m = length } END { if (NR) printf "%d %d", m, s / NR }' "$ex") || stats=""
+  maxlen=${stats%% *}; avglen=${stats##* }
+  if [ -z "$stats" ] || [ "${maxlen:-0}" -gt 1000 ] || [ "${avglen:-0}" -gt 200 ]; then
+    echo "GAGAL: $ex tampak di-minify (baris maks ${maxlen:-?} char, rata-rata ${avglen:-?} char; pemicu Wacatac) — wajib readable"; gagal=1;
+  fi
 else
   echo "GAGAL: $ex hilang"; gagal=1;
 fi
