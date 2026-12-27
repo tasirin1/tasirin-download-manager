@@ -3811,6 +3811,38 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isUploadLockPrunable(now - retention - 1, 1, now, retention))
         assertFalse(ServerSecurity.isUploadLockPrunable(now - retention, 0, now, retention))
         assertFalse(ServerSecurity.isUploadLockPrunable(now, 0, now, retention))
+        // Issue #3058: vonis sapuan tmp yatim + wiring gerbangnya.
+        // Ekspektasi dibuktikan port-3058-orphan-tmp-race.py.
+        assertTrue(
+            ServerSecurity.isOrphanUploadTmpDeletable(
+                true, false, retention + 1, retention
+            )
+        )
+        assertFalse(
+            ServerSecurity.isOrphanUploadTmpDeletable(
+                true, false, retention, retention
+            )
+        )
+        assertFalse(
+            ServerSecurity.isOrphanUploadTmpDeletable(
+                false, false, retention + 1, retention
+            )
+        )
+        assertFalse(
+            ServerSecurity.isOrphanUploadTmpDeletable(
+                true, true, retention + 1, retention
+            )
+        )
+        val server = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val sweepAt = server.indexOf("isOrphanUploadTmpDeletable(")
+        assertTrue("sapuan tmp yatim harus memakai vonis murni", sweepAt >= 0)
+        val gateAt = server.lastIndexOf("synchronized(uploadLockGate)", sweepAt)
+        assertTrue(
+            "cek + hapus tmp yatim wajib di dalam uploadLockGate",
+            gateAt >= 0 && sweepAt - gateAt < 2_000
+        )
     }
 
     @Test

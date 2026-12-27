@@ -2658,6 +2658,22 @@ object ServerSecurity {
     ): Boolean =
         activeChunks == 0 && nowMs - lastUseMs > retentionMs
 
+    /** Tmp upload yatim boleh disapu cleanup berkala (issue
+     *  #3058): lock tak ada/sudah boleh dibuang, tak sedang
+     *  difinalisasi, dan mtime diam melewati retensi. Vonis ini
+     *  wajib dinilai + dieksekusi di dalam gerbang pembuatan
+     *  lock upload yang sama, dengan umur mtime dinilai ulang
+     *  di dalam gerbang — cek-lalu-hapus tanpa gerbang bisa
+     *  menghapus tmp yang baru saja mulai ditulis ulang chunk 0
+     *  ID yang dipakai ulang. Murni agar bisa diuji. */
+    fun isOrphanUploadTmpDeletable(
+        lockAbsentOrPrunable: Boolean,
+        finalizing: Boolean,
+        mtimeAgeMs: Long,
+        retentionMs: Long
+    ): Boolean =
+        lockAbsentOrPrunable && !finalizing && mtimeAgeMs > retentionMs
+
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML
      *  polos tak bisa memasang header X-Requested-With, jadi /api/login

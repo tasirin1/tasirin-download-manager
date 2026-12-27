@@ -819,16 +819,33 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     f.name.endsWith(".tmp")
                 ) {
                     val id = f.name.removePrefix("up_").removeSuffix(".tmp")
-                    val lock = uploadLocks[id]
-                    if ((lock == null ||
+                    // Cek + hapus di dalam gerbang pembuatan lock
+                    // yang sama (issue #3058): chunk 0 ID yang
+                    // dipakai ulang membuat/menyegarkan lock-nya di
+                    // uploadLockFor di bawah gerbang ini, jadi
+                    // penulis yang lebih dulu membuat lock segar/
+                    // aktif dan vonis menolak hapus, sedangkan
+                    // penyapu yang lebih dulu menghapus yatim
+                    // sebelum lock lahir dan chunk 0 sesudahnya
+                    // membuat tmp baru. Umur mtime dinilai ulang
+                    // di dalam gerbang, bukan dari potret awal tick.
+                    synchronized(uploadLockGate) {
+                        val freshNow = System.currentTimeMillis()
+                        val lock = uploadLocks[id]
+                        val lockAbsentOrPrunable = lock == null ||
                             ServerSecurity.isUploadLockPrunable(
                                 lock.lastUse.get(), lock.active.get(),
-                                now, UPLOAD_IDLE_RETENTION_MS
-                            )) &&
-                        now - f.lastModified() > UPLOAD_IDLE_RETENTION_MS &&
-                        !finalizingUploads.containsKey(id)
-                    ) {
-                        f.delete()
+                                freshNow, UPLOAD_IDLE_RETENTION_MS
+                            )
+                        if (ServerSecurity.isOrphanUploadTmpDeletable(
+                                lockAbsentOrPrunable,
+                                finalizingUploads.containsKey(id),
+                                freshNow - f.lastModified(),
+                                UPLOAD_IDLE_RETENTION_MS
+                            )
+                        ) {
+                            f.delete()
+                        }
                     }
                 }
             }
