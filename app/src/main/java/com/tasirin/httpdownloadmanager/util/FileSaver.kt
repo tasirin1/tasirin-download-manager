@@ -1738,20 +1738,28 @@ class FileSaver(context: Context) {
                     // (issue #2573, sejajar uniqueMediaStoreName):
                     // menilai bebas bisa memilih nama berkas lama yang
                     // tak terlihat exists() lalu men-truncate-nya.
+                    // Issue #2976: COLLATE NOCASE hanya melipat
+                    // ASCII; kapital Unicode (É/é) di volume FAT
+                    // terlewat. Ambil baris sefolder via LIKE lalu
+                    // saring ignoreCase penuh di Kotlin.
                     val cursor = resolver.query(
                         MediaStore.Files.getContentUri("external"),
-                        arrayOf(MediaStore.Files.FileColumns._ID),
-                        if (fatVolume) {
-                            "_data=? COLLATE NOCASE"
-                        } else {
-                            "_data=?"
-                        },
-                        arrayOf(candidate.absolutePath),
+                        arrayOf(MediaStore.Files.FileColumns.DATA),
+                        dataRowSelection(candidate.absolutePath),
+                        arrayOf(dataRowSelectionArg(candidate.absolutePath)),
                         null
                     ) ?: throw IOException(
                         "MediaStore DATA uniqueness query returned no cursor"
                     )
-                    cursor.use { it.moveToFirst() }
+                    cursor.use { c ->
+                        var found = false
+                        while (!found && c.moveToNext()) {
+                            found = dataRowMatchesPath(
+                                c.getString(0), candidate.absolutePath, fatVolume
+                            )
+                        }
+                        found
+                    }
                 }
                 if (result.isFailure) queryFailed = true
                 return result.getOrDefault(false)
@@ -3237,14 +3245,22 @@ class FileSaver(context: Context) {
         runCatching {
             appContext.contentResolver.query(
                 MediaStore.Files.getContentUri("external"),
-                arrayOf(MediaStore.Files.FileColumns.SIZE),
+                arrayOf(
+                    MediaStore.Files.FileColumns.DATA,
+                    MediaStore.Files.FileColumns.SIZE
+                ),
                 dataRowSelection(path),
-                arrayOf(path),
+                arrayOf(dataRowSelectionArg(path)),
                 null
             )?.use { c ->
+                val fat = StoragePrefs.isFatVolumePath(path)
                 buildList {
                     while (c.moveToNext()) {
-                        add(if (c.isNull(0)) null else c.getLong(0))
+                        // Saring kapital Unicode di Kotlin (#2976):
+                        // LIKE sefolder bisa memuat baris tetangga.
+                        if (dataRowMatchesPath(c.getString(0), path, fat)) {
+                            add(if (c.isNull(1)) null else c.getLong(1))
+                        }
                     }
                 }
             }
@@ -4790,26 +4806,36 @@ class FileSaver(context: Context) {
         val col = collection ?: MediaStore.Downloads.EXTERNAL_CONTENT_URI
         return runCatching {
             val resolver = appContext.contentResolver
-            // Query keberadaan PER KANDIDAT (issue #374): cara lama memuat
-            // SELURUH DISPLAY_NAME koleksi ke HashSet pada setiap publish
-            // (linear terhadap isi folder Downloads pengguna) hanya untuk
-            // memeriksa kandidat FileNames.unique yang biasanya langsung
-            // bebas di kandidat pertama.
-            fun nameExists(name: String): Boolean {
-                // Issue #2538: akar volume, beda kapital FAT, dan
-                // kursor null (gagal-tertutup lewat getOrElse).
-                val (selection, relArgs) =
-                    mediaStoreNameSelection(relativePath)
-                val cursor = resolver.query(
-                    col,
-                    arrayOf(MediaStore.Downloads.DISPLAY_NAME),
-                    selection,
-                    (listOf(name) + relArgs).toTypedArray(),
-                    null
-                ) ?: throw IOException("MediaStore uniqueness query returned no cursor")
-                return cursor.use { c -> c.moveToFirst() }
+            // Nama sefolder saja yang diambil (seleksi folder),
+            // bukan seluruh koleksi. Issue #2976: COLLATE NOCASE hanya ASCII, jadi nama
+            // sefolder diambil sekali lalu dibandingkan ignoreCase
+            // penuh di Kotlin (Éclair.mp4 vs éclair.mp4 di FAT
+            // adalah nama yang sama). Kursor null gagal-tertutup
+            // lewat getOrElse (issue #2538).
+            val (selection, relArgs) = mediaStoreNameSelection(relativePath)
+            val cursor = resolver.query(
+                col,
+                arrayOf(
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.RELATIVE_PATH
+                ),
+                selection,
+                relArgs.toTypedArray(),
+                null
+            ) ?: throw IOException("MediaStore uniqueness query returned no cursor")
+            val existing = cursor.use { c ->
+                buildList {
+                    while (c.moveToNext()) {
+                        val storedName = c.getString(0) ?: continue
+                        if (mediaStoreRowInFolder(c.getString(1), relativePath)) {
+                            add(storedName)
+                        }
+                    }
+                }
             }
-            FileNames.unique(fileName) { nameExists(it) }
+            FileNames.unique(fileName) { candidate ->
+                existing.any { it.equals(candidate, ignoreCase = true) }
+            }
         }.getOrElse {
             // Kueri keunikan gagal (issue #2441): jangan kembalikan
             // nama mentah yang bisa duplikat DISPLAY_NAME. Kandidat
@@ -5910,10 +5936,48 @@ internal fun partialDirStillClaimed(dir: File, claimPath: String): Boolean {
  *  kapital tak ikut membuktikan. Literal penuh (gerbang audit). */
 internal fun dataRowSelection(path: String): String =
     if (StoragePrefs.isFatVolumePath(path)) {
-        "_data=? COLLATE NOCASE"
+        // Issue #2976: NOCASE hanya ASCII; LIKE sefolder +
+        // saring dataRowMatchesPath di Kotlin.
+        "_data LIKE ? ESCAPE '\\'"
     } else {
         "_data=?"
     }
+
+/** Argumen seleksi baris DATA (issue #2976, murni): pola LIKE
+ *  induk untuk volume FAT, path persis untuk lainnya. Karakter
+ *  non-ASCII induk menjadi wildcard satu karakter karena LIKE
+ *  SQLite hanya melipat kapital ASCII; kesamaan akhir tetap
+ *  dinilai dataRowMatchesPath. */
+internal fun dataRowSelectionArg(path: String): String {
+    if (!StoragePrefs.isFatVolumePath(path)) return path
+    val parent = path.substringBeforeLast('/', "")
+    return likePatternEscaped(parent) + "/%"
+}
+
+/** Escape pola LIKE (issue #2976, murni): \, %, _ di-escape;
+ *  non-ASCII menjadi '_' (satu karakter apa pun). */
+internal fun likePatternEscaped(raw: String): String = buildString {
+    for (ch in raw) {
+        when {
+            ch.code > 127 -> append('_')
+            ch == '\\' || ch == '%' || ch == '_' -> {
+                append('\\')
+                append(ch)
+            }
+            else -> append(ch)
+        }
+    }
+}
+
+/** Baris DATA tersimpan menunjuk path yang dinilai (issue
+ *  #2976, murni): volume FAT tak peka kapital penuh termasuk
+ *  Unicode, volume lain persis. */
+internal fun dataRowMatchesPath(
+    stored: String?,
+    path: String,
+    fatVolume: Boolean
+): Boolean = stored != null &&
+    if (fatVolume) stored.equals(path, ignoreCase = true) else stored == path
 
 internal fun dataRowProvesPublished(rowSize: Long?, fileLength: Long): Boolean =
     rowSize != null && rowSize == fileLength
@@ -6353,21 +6417,36 @@ internal fun ensureDirSegments(root: File, segments: List<String>): Boolean {
  *  folder dikembalikan terpisah; null = seluruh koleksi. */
 internal fun mediaStoreNameSelection(
     relativePath: String?
-): Pair<String, List<String>> {
-    val base = "_display_name=? COLLATE NOCASE"
-    if (relativePath == null) return base to emptyList()
+): Pair<String?, List<String>> {
+    // Issue #2976: nama tak lagi disaring COLLATE NOCASE (hanya
+    // ASCII); seleksi ini hanya mempersempit ke folder tujuan,
+    // nama + folder akhir dinilai ignoreCase di Kotlin.
+    if (relativePath == null) return null to emptyList()
     val rel = relativePath.trim('/')
     if (rel.isEmpty()) {
-        return base +
-            " AND (relative_path='' OR relative_path IS NULL" +
+        return "(relative_path='' OR relative_path IS NULL" +
             " OR relative_path='/')" to emptyList()
     }
     // Bentuk tanpa garis miring ekor ikut cocok (issue #2576):
     // baris lama provider bisa menyimpan relative_path='Movies'
     // dan folder yang sama tak boleh lolos sebagai nama bebas.
-    return base +
-        " AND (relative_path=? COLLATE NOCASE" +
-        " OR relative_path=? COLLATE NOCASE)" to listOf("$rel/", rel)
+    // LIKE + wildcard non-ASCII untuk kapital Unicode (#2976).
+    return "(relative_path LIKE ? ESCAPE '\\'" +
+        " OR relative_path LIKE ? ESCAPE '\\')" to
+        listOf(likePatternEscaped("$rel/"), likePatternEscaped(rel))
+}
+
+/** Baris MediaStore berada di folder tujuan (issue #2976,
+ *  murni): folder dibandingkan ignoreCase penuh; relativePath
+ *  null berarti seluruh koleksi, kosong berarti akar volume. */
+internal fun mediaStoreRowInFolder(
+    storedRelativePath: String?,
+    relativePath: String?
+): Boolean {
+    if (relativePath == null) return true
+    val rel = relativePath.trim('/')
+    val stored = storedRelativePath?.trim('/') ?: ""
+    return stored.equals(rel, ignoreCase = true)
 }
 
 /** Path folder aplikasi volume sekunder dari folder tujuan

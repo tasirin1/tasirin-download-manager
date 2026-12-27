@@ -939,8 +939,10 @@ class VolumePathsTest {
     @Test
     fun `mediaStoreNameSelection akar volume dan nocase`() {
         // Issue #2538; ekspektasi port Python 1:1 (/tmp/port_2538.py).
+        // Issue #2976: seleksi hanya folder; nama dinilai
+        // ignoreCase Unicode di Kotlin, bukan COLLATE NOCASE.
         assertEquals(
-            "_display_name=? COLLATE NOCASE" to emptyList<String>(),
+            null to emptyList<String>(),
             mediaStoreNameSelection(null)
         )
         val root = mediaStoreNameSelection("")
@@ -950,12 +952,16 @@ class VolumePathsTest {
         // ikut cocok; ekspektasi port Python 1:1
         // (audit-dm-20261225-2/port-2576.py).
         assertEquals(
-            "_display_name=? COLLATE NOCASE AND " +
-                "(relative_path=? COLLATE NOCASE OR " +
-                "relative_path=? COLLATE NOCASE)" to
+            "(relative_path LIKE ? ESCAPE '\\'" +
+                " OR relative_path LIKE ? ESCAPE '\\')" to
                 listOf("Movies/", "Movies"),
             mediaStoreNameSelection("/Movies/")
         )
+        assertTrue(mediaStoreRowInFolder("movies/", "Movies"))
+        assertTrue(mediaStoreRowInFolder("Été/", "été"))
+        assertFalse(mediaStoreRowInFolder("Music/", "Movies"))
+        assertTrue(mediaStoreRowInFolder(null, ""))
+        assertTrue(mediaStoreRowInFolder("Apa/Saja/", null))
     }
 
     @Test

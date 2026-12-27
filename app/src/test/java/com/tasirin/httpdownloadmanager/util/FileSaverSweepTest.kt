@@ -162,10 +162,30 @@ class FileSaverSweepTest {
         assertTrue(dataRowSweepAllowed(listOf(null), 0L))
         // Issue #2932 (port2932.py): bukti terbit di volume FAT
         // dinilai tak peka kapital, primer tetap persis.
+        // Issue #2976: NOCASE hanya ASCII; FAT memakai LIKE
+        // sefolder + saring ignoreCase Unicode di Kotlin.
         assertEquals(
-            "_data=? COLLATE NOCASE",
+            "_data LIKE ? ESCAPE '\\'",
             dataRowSelection("/storage/6EC3-C749/Download/Film.MP4")
         )
+        assertEquals(
+            "/storage/6EC3-C749/Download/%",
+            dataRowSelectionArg("/storage/6EC3-C749/Download/éclair.mp4")
+        )
+        assertTrue(
+            dataRowMatchesPath(
+                "/storage/6EC3-C749/Download/Éclair.mp4",
+                "/storage/6EC3-C749/Download/éclair.mp4", true
+            )
+        )
+        assertFalse(
+            dataRowMatchesPath(
+                "/storage/emulated/0/Download/Éclair.mp4",
+                "/storage/emulated/0/Download/éclair.mp4", false
+            )
+        )
+        assertEquals("D\\_wn\\%load", likePatternEscaped("D_wn%load"))
+        assertEquals("_clair", likePatternEscaped("Éclair"))
         assertEquals(
             "_data=?",
             dataRowSelection("/storage/emulated/0/Download/Film.MP4")
