@@ -511,8 +511,19 @@ object UpdateFlow {
         session = fresh
         if (activity != null) {
             bind(fresh, activity, onStatus)
+            // Slot dialog layar tujuan juga dinilai di sini
+            // (issue #3059), bukan hanya attach(): sesi baru
+            // dari hasil cek Available dan sesi antrean yang
+            // dimulai sesudah sesi lama selesai sama-sama lewat
+            // startSession, dan dialog progres cancelable=false
+            // tak boleh menumpuk dialog Settings yang sedang
+            // tampil. Sesi tetap jalan; dismiss dialog Settings
+            // menempelkannya lewat attachPending.
             if (activity.lifecycle.currentState
-                    .isAtLeast(Lifecycle.State.STARTED)
+                    .isAtLeast(Lifecycle.State.STARTED) &&
+                dialogSlotAction(
+                    isExternalDialogShowing(activity), false
+                ) == DialogSlotAction.SHOW
             ) {
                 showProgress(fresh, activity)
             }

@@ -280,6 +280,18 @@ class UpdateFlowTest {
         assertTrue(
             settings.split("pendingDialogRetries.add").size - 1 >= 6
         )
+        // Sesi baru juga menilai slot (issue #3059): startSession
+        // tak boleh langsung showProgress di atas dialog Settings
+        // yang sedang tampil, gerbangnya sebelum showProgress.
+        val start = src.substring(
+            src.indexOf("private fun startSession("),
+            src.indexOf("fun attachPending(")
+        )
+        assertTrue(
+            start.indexOf("isExternalDialogShowing(activity)") in
+                0 until start.indexOf("showProgress(fresh, activity)")
+        )
+        assertTrue(start.contains("DialogSlotAction.SHOW"))
     }
 
     @Test
