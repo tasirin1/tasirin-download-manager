@@ -178,4 +178,17 @@ class StorageGuardTest {
         // Kegagalan StatFs sesaat tak boleh terbaca ruang 0 (issue #810).
         assertFalse(isStorageAlmostFull(null, minFree))
     }
+
+    @Test
+    fun `restart chunked dinilai ruang tujuan sebelum partial dipotong (issue 3045)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py);
+        // cadangan disederhanakan 200.
+        assertTrue(restartChunkedBlocked(100, 5000, 200, sameVolume = false))
+        assertFalse(restartChunkedBlocked(100, 5000, 200, sameVolume = true))
+        assertTrue(restartChunkedBlocked(100, 50, 200, sameVolume = true))
+        assertFalse(restartChunkedBlocked(200, 0, 200, sameVolume = false))
+        assertTrue(restartChunkedBlocked(199, 0, 200, sameVolume = false))
+        assertFalse(restartChunkedBlocked(null, 5000, 200, sameVolume = false))
+    }
 }

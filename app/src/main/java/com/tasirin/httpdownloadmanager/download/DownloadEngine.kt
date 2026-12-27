@@ -5600,6 +5600,36 @@ class DownloadEngine(appContext: Context) {
                 )
             }
         }
+        if (restartFromZero && needBytes == 0L) {
+            // Residu cek ruang di atas (issue #3045): respons chunked
+            // tanpa Content-Length memberi needBytes 0 sehingga cek
+            // dilewati dan partial dipotong, baru plafon byte menilai
+            // volume tujuan di bawah cadangan dan attempt langsung
+            // gagal — progres resume terbuang permanen. Vonis ruang
+            // tujuan terhadap cadangan SEBELUM memotong; pemotongan
+            // sevolume membebaskan byte partial itu sendiri, jadi
+            // hanya tujuan beda volume yang sempit yang memblokir.
+            val destBuckets = publishAggregateBuckets(
+                item.folderPath, item.destination,
+                StoragePrefs.getTextFolder(context)
+            )
+            val partialBucket = aggregateVolumeKey(
+                partialFile.absoluteFile.parent ?: ""
+            )
+            val destFree = publishDestinationFreeBytes(saver, item)
+                ?: saver.destinationFreeBytesOrNull(item.folderPath)
+            if (restartChunkedBlocked(
+                    destFree, downloaded, MIN_FREE_BYTES,
+                    sameVolume = partialBucket in destBuckets
+                )
+            ) {
+                throw IOException(
+                    "Storage almost full at destination " +
+                        "(${Formats.bytes(destFree ?: 0L)} free) — " +
+                        "partial kept for resume"
+                )
+            }
+        }
         if (restartFromZero) {
             // Catat eksplisit agar tidak terlihat seperti "download
             // ulang misterius" di log.
@@ -7815,6 +7845,25 @@ internal fun singleStreamByteCap(
     minFreeBytes: Long
 ): Long? = freeAtStart?.let {
     maxOf(needBytes, (it - minFreeBytes).coerceAtLeast(0))
+}
+
+/** Restart-from-zero chunked terblokir ruang tujuan (issue #3045):
+ *  total tak diketahui (needBytes 0) melewati cek klaim, jadi ruang
+ *  tujuan dinilai terhadap cadangan sebelum partial dipotong.
+ *  Pemotongan sevolume membebaskan byte partial itu sendiri;
+ *  tujuan beda volume tidak terbantu pemotongan. Ruang tak terbaca
+ *  (null) tak memvonis. Murni agar bisa di-unit-test; ekspektasi
+ *  dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun restartChunkedBlocked(
+    destFreeBytes: Long?,
+    downloadedBytes: Long,
+    minFreeBytes: Long,
+    sameVolume: Boolean
+): Boolean {
+    if (destFreeBytes == null) return false
+    val effective = destFreeBytes + if (sameVolume) downloadedBytes else 0L
+    return effective < minFreeBytes
 }
 
 internal fun singleStreamRangeBudget(
