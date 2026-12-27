@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(remote): kutip ekor nilai tertanam selalu dipertahankan** -- kutip pembuka konteks bisa sudah terkonsumsi tahap luar, jadi kutip penutup di ekor nilai tak boleh ditelan.
 - **fix(test): kasus redaksi tertanam menyebut masukannya saat gagal** -- kegagalan perbandingan kini menunjuk kasus persisnya.
 - **fix(remote): penanda kutip penutup dinilai lewat kode karakter** -- literal kutip merusak pemindai i18n gerbang repo.
 - **fix(remote): kutip penutup konteks pasangan tertanam dipertahankan** -- nilai telanjang pasangan rahasia di dalam kutip tak lagi menelan kutip penutupnya; uji wiring serveShare/galeri/dialog diselaraskan dengan bentuk baru.

@@ -1170,9 +1170,8 @@ object ServerSecurity {
             while (e < inner.length && inner[e] !in " \t,;]}&|#") e++
             // Kutip penutup konteks berkutip bukan bagian
             // nilai: pertahankan, jangan ditelan.
-            if (e > v && i > 0 &&
-                (inner[i - 1].code == 34 || inner[i - 1].code == 39) &&
-                inner[e - 1] == inner[i - 1]
+            if (e > v &&
+                (inner[e - 1].code == 34 || inner[e - 1].code == 39)
             ) {
                 e--
             }
