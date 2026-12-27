@@ -72,8 +72,26 @@ private fun bodyElapsedMs(startNanos: Long): Long =
 
 /** Timeout soket bawaan server (samakan SERVER_SOCKET_TIMEOUT_MS
  *  di HttpControlServer): plafon timeout per-baca di luar loop
- *  body beranggaran, mis. membaca header request berikutnya. */
+ *  body beranggaran. */
 internal const val DEFAULT_SOCKET_TIMEOUT_MS = 60_000
+
+/** Anggaran TOTAL fase header satu request (issue #2988):
+ *  tenggat laju body (#2742/#2803/#2868) hanya terdaftar saat
+ *  loop baca body berjalan, jadi tahap membaca request
+ *  line/header NanoHTTPD sebelum serve() dan header request
+ *  berikutnya pada keep-alive sebelumnya hanya dijaga
+ *  soTimeout per-baca 60 detik yang ter-reset tiap byte --
+ *  tetesan 1 byte tiap <60 detik menahan worker pra-auth
+ *  tanpa batas total (slow-loris header). Kini fase header
+ *  punya anggaran absolut sejak bacaan soket pertamanya;
+ *  header sah di LAN jauh di bawah anggaran ini. */
+internal const val HEADER_READ_BUDGET_MS = 30_000L
+
+/** Sisa anggaran fase header sesudah [elapsedMs] berjalan
+ *  (issue #2988). Murni agar bisa di-unit-test; nilai harapan
+ *  dibuktikan port Python 1:1 (port-2988-header-deadline.py). */
+internal fun headerReadRemainingMs(elapsedMs: Long): Long =
+    HEADER_READ_BUDGET_MS - elapsedMs
 
 /** Timeout soket untuk satu bacaan body dengan sisa anggaran
  *  [remainingMs] (issue #2868): sisa anggaran itu sendiri,
@@ -109,7 +127,7 @@ private val currentBodyDeadline = ThreadLocal<BodyReadDeadline?>()
 /** Jalankan [block] dengan [deadline] terdaftar sebagai tenggat
  *  baca body thread ini; pendaftaran lama dipulihkan sesudahnya
  *  agar bacaan di luar loop (header request berikutnya di
- *  koneksi keep-alive yang sama) kembali ke timeout bawaan. */
+ *  koneksi keep-alive yang sama) kembali ke anggaran header. */
 internal inline fun <T> withBodyReadDeadline(
     deadline: BodyReadDeadline,
     block: () -> T
@@ -123,45 +141,102 @@ internal inline fun <T> withBodyReadDeadline(
     }
 }
 
-/** Pasang timeout soket untuk bacaan berikutnya menurut tenggat
- *  terdaftar (issue #2868); tanpa tenggat terdaftar kembali ke
- *  timeout bawaan. Tenggat yang sudah lewat melempar
- *  [SocketTimeoutException] sebelum satu byte pun dibaca. */
-internal fun applyBodyReadSocketTimeout(socket: Socket) {
-    val deadline = currentBodyDeadline.get()
-    if (deadline == null) {
-        socket.soTimeout = DEFAULT_SOCKET_TIMEOUT_MS
-        return
-    }
-    val remaining = deadline.remainingMs()
-    if (remaining <= 0L) throw SocketTimeoutException("Request body too slow")
-    socket.soTimeout = socketTimeoutForRemainingMs(remaining)
+/** Stream soket klien yang sedang dibaca thread worker ini
+ *  (issue #2988): serve() berjalan di thread yang sama dengan
+ *  bacaan header NanoHTTPD, jadi penanda header-utuh bisa
+ *  disampaikan ke stream koneksi itu tanpa peta per-koneksi.
+ *  Referensi basi sesudah koneksi tutup tertimpa bacaan
+ *  koneksi berikutnya di thread yang sama. */
+private val currentSocketStream =
+    ThreadLocal<DeadlineSocketInputStream?>()
+
+/** Tandai header request yang sedang dilayani thread ini utuh
+ *  terbaca (issue #2988): dipanggil serve() HttpControlServer
+ *  begitu NanoHTTPD selesai mem-parse header, supaya anggaran
+ *  header request berikutnya pada keep-alive meng-arm ulang
+ *  dari bacaan pertamanya -- bukan mewarisi sisa anggaran
+ *  request ini dan bukan terpotong lama respons/unggahan. */
+internal fun markCurrentRequestHeaderComplete() {
+    currentSocketStream.get()?.markHeaderComplete()
 }
 
-/** Pembungkus stream soket klien (issue #2868): tiap bacaan
- *  memasang `soTimeout` dari tenggat baca body yang terdaftar di
- *  thread worker, sehingga `read()` yang menggantung karena
- *  klien diam gugur di tenggat anggaran, bukan di timeout soket
- *  bawaan 60 detik. Dipasang HttpControlServer lewat
- *  createClientHandler; NanoHTTPD membungkusnya lagi dengan
- *  BufferedInputStream, jadi bacaan dari buffer tak menyentuh
- *  soket dan vonis sesudah-baca di loop tetap penjaga keduanya. */
+/** Pembungkus stream soket klien (issue #2868, diperluas
+ *  #2988): tiap bacaan memasang `soTimeout` sebelum menyentuh
+ *  soket --
+ *  - selama loop baca body mendaftarkan tenggatnya, sebesar
+ *    sisa anggaran body, sehingga `read()` yang menggantung
+ *    karena klien diam gugur di tenggat anggaran, bukan di
+ *    timeout soket bawaan 60 detik;
+ *  - di luar loop body (fase header sebelum serve() dan
+ *    header request berikutnya pada keep-alive), sebesar sisa
+ *    anggaran TOTAL fase header yang dijangkar pada bacaan
+ *    soket pertama fase itu, sehingga tetesan byte header
+ *    tak bisa me-reset batasnya.
+ *  Dipasang HttpControlServer lewat createClientHandler;
+ *  NanoHTTPD membungkusnya lagi dengan BufferedInputStream,
+ *  jadi bacaan dari buffer tak menyentuh soket dan vonis
+ *  sesudah-baca di loop body tetap penjaga keduanya. Byte
+ *  header yang sudah ter-buffer dari bacaan sebelumnya tak
+ *  butuh anggaran (sudah tiba); sisa tetesannya terikat
+ *  sejak bacaan soket pertama yang menagihnya. */
 internal class DeadlineSocketInputStream(
     delegate: InputStream,
-    private val socket: Socket
+    private val socket: Socket,
+    private val nowNanos: () -> Long = System::nanoTime
 ) : FilterInputStream(delegate) {
+    /** Awal fase header yang sedang berjalan; null = fase
+     *  berikut wajib meng-arm pada bacaan soket pertamanya
+     *  (koneksi baru, atau header sebelumnya sudah utuh dan
+     *  serve() menandainya lewat [markHeaderComplete]).
+     *  Bacaan body bertenggat tak meng-arm/mengonsumsi fase
+     *  ini, jadi unggahan/respons lama tak membasikan header
+     *  keep-alive berikutnya. Hanya disentuh thread worker
+     *  pemilik koneksi. */
+    private var headerPhaseStartedAtNanos: Long? = null
+
+    fun markHeaderComplete() {
+        headerPhaseStartedAtNanos = null
+    }
+
+    /** Pasang timeout soket untuk bacaan berikutnya: sisa
+     *  anggaran tenggat body terdaftar bila ada, selain itu
+     *  sisa anggaran total fase header (issue #2988).
+     *  Anggaran yang sudah lewat melempar
+     *  [SocketTimeoutException] sebelum satu byte pun dibaca. */
+    private fun applyBodyReadSocketTimeout() {
+        currentSocketStream.set(this)
+        val deadline = currentBodyDeadline.get()
+        if (deadline != null) {
+            val remaining = deadline.remainingMs()
+            if (remaining <= 0L) {
+                throw SocketTimeoutException("Request body too slow")
+            }
+            socket.soTimeout = socketTimeoutForRemainingMs(remaining)
+            return
+        }
+        val startedAt = headerPhaseStartedAtNanos
+            ?: nowNanos().also { headerPhaseStartedAtNanos = it }
+        val remaining = headerReadRemainingMs(
+            (nowNanos() - startedAt) / 1_000_000L
+        )
+        if (remaining <= 0L) {
+            throw SocketTimeoutException("Request header too slow")
+        }
+        socket.soTimeout = socketTimeoutForRemainingMs(remaining)
+    }
+
     override fun read(): Int {
-        applyBodyReadSocketTimeout(socket)
+        applyBodyReadSocketTimeout()
         return super.read()
     }
 
     override fun read(b: ByteArray): Int {
-        applyBodyReadSocketTimeout(socket)
+        applyBodyReadSocketTimeout()
         return super.read(b)
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
-        applyBodyReadSocketTimeout(socket)
+        applyBodyReadSocketTimeout()
         return super.read(b, off, len)
     }
 }

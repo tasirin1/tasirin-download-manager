@@ -85,12 +85,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         setAsyncRunner(BoundedHttpRunner())
     }
 
-    /** Bungkus stream soket klien dengan penjaga tenggat baca body
-     *  (issue #2868): loop baca body mendaftarkan anggarannya di
-     *  thread worker, pembungkus memasang soTimeout sebesar sisa
-     *  anggaran sebelum tiap bacaan soket sehingga klien yang
-     *  mengirim 1 byte lalu diam gugur di tenggat form 15 detik,
-     *  bukan di timeout soket bawaan 60 detik. */
+    /** Bungkus stream soket klien dengan penjaga tenggat baca
+     *  (issue #2868, diperluas #2988): loop baca body
+     *  mendaftarkan anggarannya di thread worker, pembungkus
+     *  memasang soTimeout sebesar sisa anggaran sebelum tiap
+     *  bacaan soket sehingga klien yang mengirim 1 byte lalu
+     *  diam gugur di tenggat form 15 detik, bukan di timeout
+     *  soket bawaan 60 detik; di luar loop body pembungkus
+     *  menegakkan anggaran total fase header supaya tetesan
+     *  header pra-auth/keep-alive tak menahan worker tanpa
+     *  batas. */
     override fun createClientHandler(
         acceptSocket: java.net.Socket,
         inputStream: InputStream
@@ -377,6 +381,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun snapshotPayloadCached(): String = lastSnapshotJson
 
     override fun serve(session: IHTTPSession): Response {
+        // Header request ini utuh terbaca (issue #2988): anggaran
+        // header keep-alive berikutnya meng-arm ulang dari bacaan
+        // pertamanya, tak mewarisi sisa anggaran request ini.
+        markCurrentRequestHeaderComplete()
         // NanoHTTPD internal pool bisa terminated saat stop/start server;
         // tangkap RejectedExecutionException supaya tidak crash.
         if (!isAlive) {

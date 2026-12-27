@@ -108,8 +108,9 @@ class HttpBodyTest {
         assertEquals(60_000, socketTimeoutForRemainingMs(180_000))
 
         // Pembungkus stream memasang soTimeout dari tenggat
-        // terdaftar, kembali ke bawaan tanpa tenggat, dan
-        // menolak membaca bila tenggat sudah lewat.
+        // terdaftar; tanpa tenggat body ia menegakkan anggaran
+        // total fase header (issue #2988), dan menolak membaca
+        // bila tenggat sudah lewat.
         val recorded = mutableListOf<Int>()
         val fakeSocket = object : java.net.Socket() {
             override fun setSoTimeout(timeout: Int) {
@@ -121,7 +122,8 @@ class HttpBodyTest {
         )
         val buf = ByteArray(2)
         assertEquals(2, stream.read(buf, 0, 2))
-        assertEquals(listOf(60_000), recorded)
+        assertEquals(1, recorded.size)
+        assertTrue(recorded[0] in 29_000..30_000)
         val deadline = BodyReadDeadline(System.nanoTime(), ::formBodyBudgetMs)
         withBodyReadDeadline(deadline) {
             assertEquals(2, stream.read(buf, 0, 2))
@@ -142,6 +144,75 @@ class HttpBodyTest {
             "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
         )!!.readText()
         assertTrue(server.contains("DeadlineSocketInputStream(inputStream, acceptSocket)"))
+    }
+
+    @Test
+    fun `anggaran total fase header menggugurkan tetesan slow-loris`() {
+        // Issue #2988: tenggat body hanya terdaftar saat loop
+        // baca body berjalan, jadi tetesan byte header pra-auth
+        // dan header keep-alive berikutnya sebelumnya me-reset
+        // soTimeout 60 detik per bacaan tanpa batas total.
+        // Ekspektasi dibuktikan port-2988-header-deadline.py.
+        assertEquals(30_000L, headerReadRemainingMs(0))
+        assertEquals(1L, headerReadRemainingMs(29_999))
+        assertEquals(0L, headerReadRemainingMs(30_000))
+        assertEquals(-60_000L, headerReadRemainingMs(90_000))
+
+        val recorded = mutableListOf<Int>()
+        val fakeSocket = object : java.net.Socket() {
+            override fun setSoTimeout(timeout: Int) {
+                recorded.add(timeout)
+            }
+        }
+        var nowMs = 0L
+        val stream = DeadlineSocketInputStream(
+            ByteArrayInputStream("HELLOHELLO".toByteArray()),
+            fakeSocket
+        ) { nowMs * 1_000_000L }
+        val buf = ByteArray(1)
+        // Tetesan 1 byte tiap 10 detik: soTimeout menyusut
+        // mengikuti sisa anggaran total, bukan reset per bacaan.
+        assertEquals(1, stream.read(buf, 0, 1))
+        nowMs = 10_000
+        assertEquals(1, stream.read(buf, 0, 1))
+        nowMs = 20_000
+        assertEquals(1, stream.read(buf, 0, 1))
+        nowMs = 29_999
+        assertEquals(1, stream.read(buf, 0, 1))
+        assertEquals(listOf(30_000, 20_000, 10_000, 1), recorded)
+        nowMs = 30_000
+        try {
+            stream.read(buf, 0, 1)
+            throw AssertionError("harusnya SocketTimeoutException")
+        } catch (_: java.net.SocketTimeoutException) {
+            // diharapkan: anggaran header habis sebelum byte dibaca
+        }
+
+        // Header utuh (serve masuk) + bacaan body bertenggat tak
+        // mengonsumsi anggaran header: header keep-alive berikut
+        // meng-arm segar walau unggahan berjalan lama.
+        stream.markHeaderComplete()
+        val deadline = BodyReadDeadline(System.nanoTime(), ::bodyReadBudgetMs)
+        nowMs = 600_000
+        withBodyReadDeadline(deadline) {
+            assertEquals(1, stream.read(buf, 0, 1))
+        }
+        assertTrue(recorded.last() in 29_000..30_000)
+        nowMs = 605_000
+        assertEquals(1, stream.read(buf, 0, 1))
+        assertEquals(30_000, recorded.last())
+        nowMs = 635_000
+        try {
+            stream.read(buf, 0, 1)
+            throw AssertionError("harusnya SocketTimeoutException")
+        } catch (_: java.net.SocketTimeoutException) {
+            // diharapkan
+        }
+        // Wiring: serve() menandai header utuh di thread worker.
+        val server = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(server.contains("markCurrentRequestHeaderComplete()"))
     }
 
     @Test
