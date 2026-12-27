@@ -257,6 +257,57 @@ class HttpBodyTest {
     }
 
     @Test
+    fun `body tak terbaca menutup koneksi agar keep-alive tak desync`() {
+        // Issue #3057: ekspektasi dibuktikan port Python 1:1
+        // (port-3057-unread-body-close.py).
+        val cl = mapOf("content-length" to "5")
+        assertTrue(shouldCloseForUnreadBody("GET", "/api/downloads", cl))
+        assertTrue(shouldCloseForUnreadBody("GET", "/", cl))
+        assertTrue(shouldCloseForUnreadBody("POST", "/api/salah-ketik", cl))
+        assertTrue(shouldCloseForUnreadBody("PUT", "/api/action", cl))
+        assertTrue(shouldCloseForUnreadBody("POST", "/api/logout", cl))
+        assertTrue(
+            shouldCloseForUnreadBody(
+                "GET", "/api/fs", mapOf("transfer-encoding" to "chunked")
+            )
+        )
+        assertTrue(
+            shouldCloseForUnreadBody(
+                "GET", "/api/fs", mapOf("content-length" to "abc")
+            )
+        )
+        assertTrue(
+            shouldCloseForUnreadBody(
+                "GET", "/api/fs", mapOf("content-length" to "-1")
+            )
+        )
+        // Tanpa body keep-alive utuh; POST pengonsumsi body
+        // dihabiskan handlernya sendiri.
+        assertFalse(shouldCloseForUnreadBody("GET", "/api/downloads", emptyMap()))
+        assertFalse(
+            shouldCloseForUnreadBody(
+                "GET", "/", mapOf("content-length" to "0")
+            )
+        )
+        for (route in listOf(
+            "/api/login", "/api/share", "/api/share_revoke",
+            "/api/share_revoke_id", "/api/add", "/api/upload",
+            "/api/action", "/api/fs_action"
+        )) {
+            assertFalse(
+                "route pengonsumsi body tak boleh ditutup paksa: $route",
+                shouldCloseForUnreadBody("POST", route, cl)
+            )
+        }
+        // Wiring: serveInternal menerapkan vonis ke semua cabang.
+        val server = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(server.contains("shouldCloseForUnreadBody("))
+        assertTrue(server.contains("val response = serveDispatch(session)"))
+    }
+
+    @Test
     fun `chunked body detected case-insensitively`() {
         assertTrue(isChunkedBody(mapOf("transfer-encoding" to "chunked")))
         assertTrue(isChunkedBody(mapOf("Transfer-Encoding" to "Chunked")))

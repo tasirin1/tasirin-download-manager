@@ -441,6 +441,49 @@ internal fun isChunkedBody(headers: Map<String, String>): Boolean {
     return encoding.contains("chunked", ignoreCase = true)
 }
 
+/** Request mendeklarasikan body (issue #3057): chunked, atau
+ *  Content-Length bukan nol. Nilai tak terurai/negatif dibaca
+ *  ada body (gagal-tertutup). Murni agar bisa di-unit-test. */
+internal fun hasDeclaredRequestBody(headers: Map<String, String>): Boolean {
+    if (isChunkedBody(headers)) return true
+    val raw = headers.entries
+        .firstOrNull { it.key.equals("content-length", ignoreCase = true) }
+        ?.value?.trim() ?: return false
+    val length = raw.toLongOrNull() ?: return true
+    return length != 0L
+}
+
+/** Route POST yang handlernya menghabiskan body (membaca form/
+ *  upload) atau menutup koneksi pada penolakan dini (issue
+ *  #3057). Logout sengaja tak termasuk: handlernya tak membaca
+ *  body sama sekali. */
+private val BODY_CONSUMING_POST_ROUTES = setOf(
+    "/api/login", "/api/share", "/api/share_revoke",
+    "/api/share_revoke_id", "/api/add", "/api/upload",
+    "/api/action", "/api/fs_action"
+)
+
+/** True bila respons wajib menutup koneksi karena body request
+ *  tak akan terbaca handler (issue #3057): GET ber-body yang
+ *  sukses, halaman login, route tak dikenal, dan metode lain
+ *  sebelumnya membalas tanpa membaca body dan tanpa menutup
+ *  koneksi, sehingga sisa body dibaca NanoHTTPD sebagai awal
+ *  request keep-alive berikutnya (desync). Murni; nilai
+ *  harapan dibuktikan port Python 1:1. */
+internal fun shouldCloseForUnreadBody(
+    method: String,
+    uri: String,
+    headers: Map<String, String>
+): Boolean {
+    if (!hasDeclaredRequestBody(headers)) return false
+    if (method.equals("POST", ignoreCase = true) &&
+        uri in BODY_CONSUMING_POST_ROUTES
+    ) {
+        return false
+    }
+    return true
+}
+
 /** Himpunan kunci parameter dari query string MENTAH (issue #1743):
  *  tiap potongan `kunci[=nilai]` yang dipisah '&', kunci di-decode
  *  URL (kegagalan decode -> kunci mentah apa adanya). Dipakai login

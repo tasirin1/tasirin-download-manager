@@ -391,7 +391,22 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     override fun serve(session: IHTTPSession): Response =
         guardResponseWriteStall(serveInternal(session))
 
+    /** Dispatch + penjaga desync body tak terbaca (issue
+     *  #3057): respons untuk request ber-body yang handlernya
+     *  tak mengonsumsi body wajib menutup koneksi, apa pun
+     *  cabang dispatch yang menjawabnya. */
     private fun serveInternal(session: IHTTPSession): Response {
+        val response = serveDispatch(session)
+        if (shouldCloseForUnreadBody(
+                session.method.name, session.uri, session.headers
+            )
+        ) {
+            response.closeConnection()
+        }
+        return response
+    }
+
+    private fun serveDispatch(session: IHTTPSession): Response {
         // Header request ini utuh terbaca (issue #2988): anggaran
         // header keep-alive berikutnya meng-arm ulang dari bacaan
         // pertamanya, tak mewarisi sisa anggaran request ini.
