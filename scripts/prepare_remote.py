@@ -282,6 +282,10 @@ def minify_js(js: str) -> str:
     prev = ""  # "" awal | "op" operator | "val" nilai
     kata_terakhir = None
     tumpukan_kurung = []
+    # Kurung kurawal objek vs blok (issue #3036): sesudah } objek
+    # '/' adalah pembagian, sesudah } blok '/' bisa membuka regex.
+    tumpukan_kurawal = []
+    token_terakhir = ""
     i, n = 0, len(js)
     while i < n:
         if blok:
@@ -311,6 +315,7 @@ def minify_js(js: str) -> str:
                 i += 1
             prev = "val"
             kata_terakhir = None
+            token_terakhir = "nilai"
             continue
         if js.startswith("//", i):
             while i < n and js[i] != "\n":
@@ -353,6 +358,7 @@ def minify_js(js: str) -> str:
                 i = j
                 prev = "val"
                 kata_terakhir = None
+                token_terakhir = "nilai"
                 continue
             dalam_blok.append(False)
             i += 1
@@ -367,21 +373,56 @@ def minify_js(js: str) -> str:
             dalam_blok.extend([False] * (j - i))
             prev = "op" if kata in _JS_KATA_EKSPRESI else "val"
             kata_terakhir = kata
+            token_terakhir = kata
             i = j
+            continue
+        # Postfix ++/-- (issue #3036): a++ / c adalah pembagian;
+        # heuristik lama membaca '/' sesudahnya sebagai regex
+        # sehingga baris penutup komentar blok terbuang dan kode
+        # sesudahnya tertelan komentar. Prefix ++a tetap operator.
+        if c in "+-" and js[i + 1:i + 2] == c:
+            dalam_blok.extend((False, False))
+            if prev != "val":
+                prev = "op"
+            kata_terakhir = None
+            token_terakhir = "nilai" if prev == "val" else c + c
+            i += 2
             continue
         dalam_blok.append(False)
         if c == "(":
             tumpukan_kurung.append(kata_terakhir in _JS_KATA_KONDISI)
             kata_terakhir = None
             prev = "op"
+            token_terakhir = "("
         elif c == ")":
             kondisi = tumpukan_kurung.pop() if tumpukan_kurung else False
             prev = "op" if kondisi else "val"
             kata_terakhir = None
+            token_terakhir = "kondisi" if kondisi else "nilai"
         elif c == "]":
             prev = "val"
             kata_terakhir = None
+            token_terakhir = "nilai"
+        elif c == "{":
+            # Objek sesudah operator/kata ekspresi; blok sesudah
+            # kondisi/else/try/=>/identifier/awal pernyataan.
+            objek = prev == "op" and token_terakhir not in (
+                "kondisi", "=>", "else", "do", "try", "finally")
+            tumpukan_kurawal.append(objek)
+            prev = "op"
+            kata_terakhir = None
+            token_terakhir = "{"
+        elif c == "}":
+            objek = tumpukan_kurawal.pop() if tumpukan_kurawal else False
+            prev = "val" if objek else "op"
+            kata_terakhir = None
+            token_terakhir = "nilai" if objek else "}"
         elif not c.isspace():
+            # => adalah satu token blok, bukan operator objek.
+            if c == ">" and token_terakhir == "=":
+                token_terakhir = "=>"
+            else:
+                token_terakhir = c
             prev = "op"
             kata_terakhir = None
         i += 1
@@ -1412,6 +1453,25 @@ KASUS_SELF_TEST_JS = (
     ("pembagian sebelum blok",
      "var x = a / b; /* c\n// */\nfoo();",
      "var x = a / b; /* c\n// */\nfoo();"),
+    # Pembagian sesudah postfix/objek (issue #3036): '/' bukan
+    # regex, /* sesudahnya membuka blok dan penutupnya utuh.
+    ("pembagian sesudah a++ sebelum blok",
+     "var x = a++ / c; /* comment\n// */\nvar y = 1; /* other */\n"
+     "var z = 2;",
+     "var x = a++ / c; /* comment\n// */\nvar y = 1; /* other */\n"
+     "var z = 2;"),
+    ("pembagian sesudah a-- sebelum blok",
+     "var x = a-- / c; /* comment\n// */\nvar y = 1;",
+     "var x = a-- / c; /* comment\n// */\nvar y = 1;"),
+    ("pembagian sesudah objek sebelum blok",
+     "var x = {} / c; /* comment\n// */\nvar y = 1;",
+     "var x = {} / c; /* comment\n// */\nvar y = 1;"),
+    ("regex sesudah blok if sebelum blok",
+     "if (c) {} /'/.test(s); /* comment\n// */\nvar y = 1;",
+     "if (c) {} /'/.test(s); /* comment\n// */\nvar y = 1;"),
+    ("pembagian sesudah prefix ++ sebelum blok",
+     "var x = ++a / c; /* comment\n// */\nvar y = 1;",
+     "var x = ++a / c; /* comment\n// */\nvar y = 1;"),
     ("regex sesudah return sebelum blok",
      "function f() { return /'/; } /* c\n// */\nfoo();",
      "function f() { return /'/; } /* c\n// */\nfoo();"),
