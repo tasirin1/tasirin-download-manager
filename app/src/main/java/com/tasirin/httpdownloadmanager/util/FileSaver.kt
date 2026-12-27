@@ -835,8 +835,8 @@ class FileSaver(context: Context) {
                 appContext, target.absolutePath, trustedDir
             )
         ) {
-            runCatching { target.delete() }
-            if (!target.exists()) {
+            deleteIfDirStable(target, dir, trustedDir)
+            if (dirStillCanonical(dir, trustedDir) && !target.exists()) {
                 StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
             }
             throw IOException("Final claim note commit failed")
@@ -863,8 +863,8 @@ class FileSaver(context: Context) {
             ) {
                 // Sama seperti klaim final (issue #2682): buang
                 // staging + klaim kosong sebelum writer terkonsumsi.
-                runCatching { staging.delete() }
-                runCatching { target.delete() }
+                deleteIfDirStable(staging, dir, trustedDir)
+                deleteIfDirStable(target, dir, trustedDir)
                 throw IOException("Staging claim note commit failed")
             }
             // Induk bisa ditukar di antara klaim dan bukaan —
@@ -877,8 +877,8 @@ class FileSaver(context: Context) {
                 BufferedOutputStream(openClaimedNoFollowOutput(staging)).use { out -> writer(out) }
             } catch (e: Exception) {
                 // Gagal di tengah upload: buang staging + klaim final kosong.
-                runCatching { staging.delete() }
-                runCatching { target.delete() }
+                deleteIfDirStable(staging, dir, trustedDir)
+                deleteIfDirStable(target, dir, trustedDir)
                 throw e
             }
             // Terbitkan: hapus klaim kosong lalu rename (urutan #719). Rename
@@ -892,11 +892,13 @@ class FileSaver(context: Context) {
             } catch (e: IOException) {
                 // Gagal di garis finis: buang staging + klaim final
                 // kosong seperti gagal di tengah tulis.
-                runCatching { staging.delete() }
-                runCatching { target.delete() }
+                deleteIfDirStable(staging, dir, trustedDir)
+                deleteIfDirStable(target, dir, trustedDir)
                 throw e
             }
-            runCatching { target.delete() }
+            if (!deleteIfDirStable(target, dir, trustedDir)) {
+                throw IOException("Refusing to write into ${dir.absolutePath} (parent directory changed)")
+            }
             // Klaim-ulang target sesudah delete() (issue #2198, arah
             // sebaliknya #2168): klaim fsAction bisa mendarat tepat di
             // sela hapus dan rename — renameTo POSIX menimpa klaim kosong
@@ -905,7 +907,7 @@ class FileSaver(context: Context) {
             // lagi, jadi klaim asing tak pernah tertimpa; gagal = publish
             // batal, staging dibuang, klaim asing dibiarkan utuh.
             if (!runCatching { target.createNewFile() }.getOrDefault(false)) {
-                runCatching { staging.delete() }
+                deleteIfDirStable(staging, dir, trustedDir)
                 throw IOException("Refusing to publish ${target.absolutePath} (target claimed by another operation during publish)")
             }
             try {
@@ -914,8 +916,8 @@ class FileSaver(context: Context) {
                 // Induk tertukar di antara hapus dan klaim-ulang: klaim
                 // ulang mendarat di folder korban — buang klaim milik
                 // sendiri + staging, publish batal.
-                runCatching { staging.delete() }
-                runCatching { target.delete() }
+                deleteIfDirStable(staging, dir, trustedDir)
+                deleteIfDirStable(target, dir, trustedDir)
                 throw e
             }
             // Terbitkan lewat renameRegularFile (#2036): staging yang
@@ -943,16 +945,16 @@ class FileSaver(context: Context) {
                         // hapus klaim MILIK SENDIRI sebelum bukaan O_EXCL
                         // — klaim asing yang mendarat di sela hapus dan
                         // bukaan membuat bukaan gagal, bukan tertimpa.
-                        runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        runCatching { if (dirStillCanonical(dir, trustedDir) && target.isFile && target.length() == 0L) target.delete() }
                         openNoFollowOutput(target).use { out ->
                             targetOpened = true
                             ins.copyTo(out, IO_BUF)
                         }
                     }
-                    runCatching { staging.delete() }
+                    deleteIfDirStable(staging, dir, trustedDir)
                 } catch (e: Exception) {
-                    runCatching { staging.delete() }
-                    if (targetOpened) runCatching { target.delete() }
+                    deleteIfDirStable(staging, dir, trustedDir)
+                    if (targetOpened) deleteIfDirStable(target, dir, trustedDir)
                     throw e
                 }
             }
@@ -962,7 +964,8 @@ class FileSaver(context: Context) {
             // Issue #2533: klaim hanya dilupakan bila terbit atau
             // terbukti hilang; hapus gagal = catatan dipertahankan
             // agar sapuan bisa membuang yatimnya.
-            if (claimForgetAllowed(published, target.exists())) {
+            val dirStableAtFinally = dirStillCanonical(dir, trustedDir)
+            if (claimForgetAllowed(published, !dirStableAtFinally || target.exists())) {
                 StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
             }
             // Staging di titik ini sudah tak ada (rename sukses / dibuang di
@@ -971,7 +974,7 @@ class FileSaver(context: Context) {
             // luar membuang staging yatimnya berdasar catatan ini.
             stagingPath?.let {
                 inFlightStagingNames.remove(it)
-                if (!File(it).exists()) {
+                if (dirStableAtFinally && !File(it).exists()) {
                     StoragePrefs.forgetExternalStagingClaim(appContext, it)
                 }
             }
@@ -3309,8 +3312,8 @@ class FileSaver(context: Context) {
                 appContext, target.absolutePath, trustedDir
             )
         ) {
-            runCatching { target.delete() }
-            if (!target.exists()) {
+            deleteIfDirStable(target, dir, trustedDir)
+            if (dirStillCanonical(dir, trustedDir) && !target.exists()) {
                 StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
             }
             throw IOException("Final claim note commit failed")
@@ -3373,7 +3376,9 @@ class FileSaver(context: Context) {
                         // selama salin — periksa lagi sebelum hapus
                         // klaim/rename (#2006).
                         requireDirStable()
-                        target.delete()
+                        if (!deleteIfDirStable(target, dir, trustedDir)) {
+                            throw IOException("Refusing to publish into ${dir.absolutePath} (parent directory changed)")
+                        }
                         // Klaim-ulang target sesudah delete() (issue
                         // #2198, arah sebaliknya #2168): klaim fsAction
                         // yang mendarat di sela hapus dan rename tertimpa
@@ -3388,7 +3393,7 @@ class FileSaver(context: Context) {
                         try {
                             requireDirStable()
                         } catch (e: IOException) {
-                            runCatching { target.delete() }
+                            deleteIfDirStable(target, dir, trustedDir)
                             throw e
                         }
                         // (#2036) Staging yang ditukar symlink di antara
@@ -3406,7 +3411,7 @@ class FileSaver(context: Context) {
                             // menimpa): hapus klaim MILIK SENDIRI sebelum
                             // bukaan O_EXCL — klaim asing yang mendarat di
                             // sela hapus dan bukaan membuat bukaan gagal.
-                            runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                            runCatching { if (dirStillCanonical(dir, trustedDir) && target.isFile && target.length() == 0L) target.delete() }
                             targetCleanupUnsafe = true
                             openNoFollowOutput(target).use { out ->
                                 targetCleanupUnsafe = false
@@ -3415,13 +3420,13 @@ class FileSaver(context: Context) {
                             completed = true
                         }
                     } finally {
-                        runCatching { staging.delete() }
+                        val stagingDirStable = deleteIfDirStable(staging, dir, trustedDir)
                         inFlightStagingNames.remove(staging.absolutePath)
-                        if (!staging.exists()) {
+                        if (stagingDirStable && !staging.exists()) {
                             StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
                         }
                     }
-                    partial.delete()
+                    deleteIfDirStable(partial, dir, trustedDir)
                 }
             } else {
                 val staging = uniqueTargetFile(File(dir, target.name + ".part"))
@@ -3452,7 +3457,9 @@ class FileSaver(context: Context) {
                         // Sama seperti cabang satu direktori (issue
                         // #719): hapus klaim kosong lalu rename ulang;
                         // salinan langsung hanya jalan terakhir.
-                        target.delete()
+                        if (!deleteIfDirStable(target, dir, trustedDir)) {
+                            throw IOException("Refusing to publish into ${dir.absolutePath} (parent directory changed)")
+                        }
                         // Klaim-ulang target sesudah delete() (issue
                         // #2198, pola cabang same-dir di atas): klaim
                         // fsAction yang mendarat di sela hapus dan rename
@@ -3464,7 +3471,7 @@ class FileSaver(context: Context) {
                         try {
                             requireDirStable()
                         } catch (e: IOException) {
-                            runCatching { target.delete() }
+                            deleteIfDirStable(target, dir, trustedDir)
                             throw e
                         }
                         if (renameRegularFile(staging, target)) {
@@ -3476,7 +3483,7 @@ class FileSaver(context: Context) {
                             // Klaim-ulang #2198 masih berdiri (lihat
                             // cabang same-dir): hapus klaim MILIK SENDIRI
                             // sebelum bukaan O_EXCL.
-                            runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                            runCatching { if (dirStillCanonical(dir, trustedDir) && target.isFile && target.length() == 0L) target.delete() }
                             targetCleanupUnsafe = true
                             openNoFollowOutput(target).use { out ->
                                 targetCleanupUnsafe = false
@@ -3488,13 +3495,15 @@ class FileSaver(context: Context) {
                 } finally {
                     // Sesudah rename berhasil path staging sudah tidak ada;
                     // sesudah salinan fallback staging dibuang di sini.
-                    runCatching { staging.delete() }
+                    val stagingDirStable = deleteIfDirStable(staging, dir, trustedDir)
                     inFlightStagingNames.remove(staging.absolutePath)
-                    if (!staging.exists()) {
+                    if (stagingDirStable && !staging.exists()) {
                         StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
                     }
                 }
-                partial.delete()
+                if (dirStillCanonical(dir, trustedDir)) {
+                    runCatching { partial.delete() }
+                }
             }
         } catch (e: Exception) {
             // Target setengah jadi tidak disapu pemindaian orphan (.part saja):
@@ -3503,11 +3512,15 @@ class FileSaver(context: Context) {
             // yang bisa jadi klaim asing (issue #2198): klaim-ulang gagal
             // atau bukaan O_EXCL jalan terakhir gagal berarti nama itu
             // mungkin milik operasi lain.
-            if (!completed && !targetCleanupUnsafe) runCatching { target.delete() }
+            val dirStableAtCatch = dirStillCanonical(dir, trustedDir)
+            if (!completed && !targetCleanupUnsafe) {
+                deleteIfDirStable(target, dir, trustedDir)
+            }
             // Issue #2533: klaim dipertahankan bila target gagal
             // dihapus (kecuali nama sudah jadi klaim asing).
             if (claimForgetAllowed(
-                    completed || targetCleanupUnsafe, target.exists()
+                    completed || targetCleanupUnsafe,
+                    !dirStableAtCatch || target.exists()
                 )
             ) {
                 StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
@@ -5176,6 +5189,19 @@ internal fun dirStillCanonical(dir: File, trustedCanonicalPath: String): Boolean
     if (!dir.isDirectory) return false
     val fresh = runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: return false
     return fresh == trustedCanonicalPath
+}
+
+/** Hapus [file] hanya bila induknya masih direktori tepercaya
+ *  (issue #2971): sesudah induk tertukar symlink, string path
+ *  [file] menyelesaikan ke berkas senama di folder korban,
+ *  jadi pembersihan sesudah vonis requireDirStable gagal justru
+ *  menghapus berkas korban. Induk tak stabil = jangan hapus;
+ *  yatim di folder asal dibersihkan sapuan klaim tercatat.
+ *  Mengembalikan true bila induk stabil (hapus dicoba). */
+internal fun deleteIfDirStable(file: File, dir: File, trustedCanonicalPath: String): Boolean {
+    if (!dirStillCanonical(dir, trustedCanonicalPath)) return false
+    runCatching { file.delete() }
+    return true
 }
 
 /** Buka output stream ke berkas final yang BARU SAJA dikosongkan,

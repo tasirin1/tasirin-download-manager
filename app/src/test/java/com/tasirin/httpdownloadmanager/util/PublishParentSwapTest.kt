@@ -240,9 +240,16 @@ class PublishParentSwapTest {
             "publishFileIntoDir harus memeriksa induk sesudah klaim, sesudah tiap salinan, sebelum rename, dan sebelum salinan jalan terakhir di kedua cabang (termasuk definisi lokalnya)",
             8, countOccurrences(body, "requireDirStable()")
         )
+        // Enam: definisi lokal + lupa klaim gagal catat + dua hapus
+        // klaim-ulang 0 byte + hapus partial lintas dir + catch luar
+        // (issue #2971); pembersihan lain lewat deleteIfDirStable.
         assertEquals(
             "publishFileIntoDir harus menilai penjaga lewat dirStillCanonical",
-            1, countOccurrences(body, "dirStillCanonical(dir, trustedDir)")
+            6, countOccurrences(body, "dirStillCanonical(dir, trustedDir)")
+        )
+        assertEquals(
+            "pembersihan publishFileIntoDir harus lewat deleteIfDirStable (issue #2971)",
+            9, countOccurrences(body, "deleteIfDirStable(")
         )
     }
 
@@ -282,9 +289,38 @@ class PublishParentSwapTest {
             "writePlainFileStaged harus memeriksa induk sebelum bukaan staging, sesudah tulis, sebelum rename, dan sebelum salinan jalan terakhir (termasuk definisi lokalnya)",
             5, countOccurrences(body, "requireDirStable()")
         )
+        // Empat: definisi lokal + lupa klaim gagal catat + hapus
+        // klaim-ulang 0 byte + finally (issue #2971).
         assertEquals(
             "writePlainFileStaged harus menilai penjaga lewat dirStillCanonical",
-            1, countOccurrences(body, "dirStillCanonical(dir, trustedDir)")
+            4, countOccurrences(body, "dirStillCanonical(dir, trustedDir)")
         )
+        assertEquals(
+            "pembersihan writePlainFileStaged harus lewat deleteIfDirStable (issue #2971)",
+            14, countOccurrences(body, "deleteIfDirStable(")
+        )
+    }
+
+    @Test
+    fun `deleteIfDirStable menghapus hanya bila induk masih tepercaya`() {
+        val base = Files.createTempDirectory("deleteIfDirStable").toFile()
+        try {
+            val dir = File(base, "tujuan").apply { mkdirs() }
+            val korban = File(base, "korban").apply { mkdirs() }
+            val trusted = dir.canonicalFile.absolutePath
+            val milikSendiri = File(dir, "film.mp4").apply { writeText("x") }
+            assertTrue(deleteIfDirStable(milikSendiri, dir, trusted))
+            assertFalse(milikSendiri.exists())
+            // Induk ditukar symlink ke korban: berkas senama korban
+            // tak boleh terhapus pembersihan (issue #2971).
+            val berkasKorban = File(korban, "film.mp4").apply { writeText("sah") }
+            assertTrue(dir.delete())
+            Files.createSymbolicLink(dir.toPath(), korban.toPath())
+            assertFalse(deleteIfDirStable(File(dir, "film.mp4"), dir, trusted))
+            assertTrue(berkasKorban.exists())
+            assertEquals("sah", berkasKorban.readText())
+        } finally {
+            base.deleteRecursively()
+        }
     }
 }
