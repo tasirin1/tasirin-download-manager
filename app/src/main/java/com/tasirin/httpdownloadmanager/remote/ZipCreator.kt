@@ -12,6 +12,8 @@ import com.tasirin.httpdownloadmanager.util.openNoFollowInput
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.text.Normalizer
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -879,11 +881,24 @@ object ZipCreator {
         return h
     }
 
+    /** Kunci keunikan nama entri (issue #3055): terlipat kapital
+     *  + normalisasi NFC, karena arsip diekstrak ke filesystem
+     *  tak peka kapital (Windows/FAT/exFAT) dan tak peka
+     *  normalisasi (macOS) — `A.txt`/`a.txt`/`A.TXT` yang sah
+     *  berdampingan di ext4/Android saling menimpa di sana dan
+     *  satu berkas hilang diam-diam. */
+    private fun zipNameFoldKey(name: String): String =
+        Normalizer.normalize(name, Normalizer.Form.NFC)
+            .lowercase(Locale.ROOT)
+
     internal fun uniqueZipName(base: String, used: MutableMap<String, Int>): String {
-        val count = used.getOrDefault(base, 0)
-        used[base] = count + 1
+        val key = zipNameFoldKey(base)
+        val count = used.getOrDefault(key, 0)
+        used[key] = count + 1
         if (count == 0) return base
-        val dot = base.lastIndexOf('.')
+        var dot = base.lastIndexOf('.')
+        // Titik di komponen folder bukan ekstensi berkas daun.
+        if (dot < base.lastIndexOf('/')) dot = -1
         // Nama HASIL wajib ikut terdaftar (issue #912): tanpa ini berkas
         // literal bernama "movie (1).mp4" bertabrakan dengan hasil dedupe
         // "movie.mp4" kedua, dan putNextEntry melempar duplicate entry
@@ -892,11 +907,11 @@ object ZipCreator {
         // yang persis sama dengan perilaku lama.
         var n = count
         var candidate = suffixedZipName(base, dot, n)
-        while (used.getOrDefault(candidate, 0) > 0) {
+        while (used.getOrDefault(zipNameFoldKey(candidate), 0) > 0) {
             n++
             candidate = suffixedZipName(base, dot, n)
         }
-        used[candidate] = 1
+        used[zipNameFoldKey(candidate)] = 1
         return candidate
     }
 

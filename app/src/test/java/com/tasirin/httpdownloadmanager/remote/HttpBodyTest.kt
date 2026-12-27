@@ -216,6 +216,98 @@ class HttpBodyTest {
     }
 
     @Test
+    fun `macet tulis respons divonis sesudah anggaran progres`() {
+        // Issue #3032: ekspektasi dibuktikan port Python 1:1
+        // (port-3032-write-stall.py).
+        assertFalse(isWriteStalled(0L, 59_999_000_000L))
+        assertFalse(isWriteStalled(0L, 60_000_000_000L))
+        assertTrue(isWriteStalled(0L, 60_000_000_001L))
+        assertFalse(isWriteStalled(10_000_000_000L, 70_000_000_000L))
+        assertTrue(isWriteStalled(10_000_000_000L, 70_001_000_000L))
+
+        // Pembungkus data mencatat progres tiap bacaan berbyte
+        // dan mencabut pendaftaran watchdog saat ditutup.
+        var nowNanos = 1_000_000_000L
+        val stream = WriteProgressInputStream(
+            ByteArrayInputStream("HELLO".toByteArray())
+        ) { nowNanos }
+        assertEquals(1_000_000_000L, stream.lastProgressNanos)
+        val fakeSocket = object : java.net.Socket() {}
+        val before = WriteStallWatchdog.registeredCount()
+        WriteStallWatchdog.register(stream, fakeSocket)
+        assertEquals(before + 1, WriteStallWatchdog.registeredCount())
+        nowNanos = 30_000_000_000L
+        assertEquals(2, stream.read(ByteArray(2), 0, 2))
+        assertEquals(30_000_000_000L, stream.lastProgressNanos)
+        // Bacaan EOF bukan progres: jangkar tak maju.
+        nowNanos = 40_000_000_000L
+        assertEquals(3, stream.read(ByteArray(8), 0, 8))
+        assertEquals(40_000_000_000L, stream.lastProgressNanos)
+        nowNanos = 50_000_000_000L
+        assertEquals(-1, stream.read(ByteArray(8), 0, 8))
+        assertEquals(40_000_000_000L, stream.lastProgressNanos)
+        stream.close()
+        assertEquals(before, WriteStallWatchdog.registeredCount())
+
+        // Wiring: serve() membungkus setiap respons keluar.
+        val server = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(server.contains("guardResponseWriteStall(serveInternal(session))"))
+    }
+
+    @Test
+    fun `body tak terbaca menutup koneksi agar keep-alive tak desync`() {
+        // Issue #3057: ekspektasi dibuktikan port Python 1:1
+        // (port-3057-unread-body-close.py).
+        val cl = mapOf("content-length" to "5")
+        assertTrue(shouldCloseForUnreadBody("GET", "/api/downloads", cl))
+        assertTrue(shouldCloseForUnreadBody("GET", "/", cl))
+        assertTrue(shouldCloseForUnreadBody("POST", "/api/salah-ketik", cl))
+        assertTrue(shouldCloseForUnreadBody("PUT", "/api/action", cl))
+        assertTrue(shouldCloseForUnreadBody("POST", "/api/logout", cl))
+        assertTrue(
+            shouldCloseForUnreadBody(
+                "GET", "/api/fs", mapOf("transfer-encoding" to "chunked")
+            )
+        )
+        assertTrue(
+            shouldCloseForUnreadBody(
+                "GET", "/api/fs", mapOf("content-length" to "abc")
+            )
+        )
+        assertTrue(
+            shouldCloseForUnreadBody(
+                "GET", "/api/fs", mapOf("content-length" to "-1")
+            )
+        )
+        // Tanpa body keep-alive utuh; POST pengonsumsi body
+        // dihabiskan handlernya sendiri.
+        assertFalse(shouldCloseForUnreadBody("GET", "/api/downloads", emptyMap()))
+        assertFalse(
+            shouldCloseForUnreadBody(
+                "GET", "/", mapOf("content-length" to "0")
+            )
+        )
+        for (route in listOf(
+            "/api/login", "/api/share", "/api/share_revoke",
+            "/api/share_revoke_id", "/api/add", "/api/upload",
+            "/api/action", "/api/fs_action"
+        )) {
+            assertFalse(
+                "route pengonsumsi body tak boleh ditutup paksa: $route",
+                shouldCloseForUnreadBody("POST", route, cl)
+            )
+        }
+        // Wiring: serveInternal menerapkan vonis ke semua cabang.
+        val server = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(server.contains("shouldCloseForUnreadBody("))
+        assertTrue(server.contains("val response = serveDispatch(session)"))
+    }
+
+    @Test
     fun `chunked body detected case-insensitively`() {
         assertTrue(isChunkedBody(mapOf("transfer-encoding" to "chunked")))
         assertTrue(isChunkedBody(mapOf("Transfer-Encoding" to "Chunked")))

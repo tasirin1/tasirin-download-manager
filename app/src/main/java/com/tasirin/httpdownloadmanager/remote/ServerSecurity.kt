@@ -9,6 +9,7 @@ import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.dirStillCanonical
 import com.tasirin.httpdownloadmanager.util.sha256Hex
 import java.io.File
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -101,6 +102,61 @@ object ServerSecurity {
     fun isZipSideEffectUri(uri: String): Boolean {
         val path = uri.substringBefore('?').trimEnd('/')
         return path == "/api/fs_zip" || path == "/api/media_zip"
+    }
+
+    /** Kunci target unduhan ZIP untuk ikatan token `zt` (issue
+     *  #3056): token dicetak untuk SATU target persis — folder
+     *  fs_zip atau himpunan token/path media_zip — sehingga token
+     *  yang bocor/terbakar tak bisa memicu pembuatan ZIP path
+     *  lain. Himpunan media diurutkan agar urutan parameter tak
+     *  mengubah kunci. Null bila uri bukan endpoint ZIP atau
+     *  targetnya kosong. Murni; nilai harapan dibuktikan port
+     *  Python 1:1 (port-3056-zip-token-bind.py). */
+    fun zipTokenTargetKey(
+        uri: String,
+        params: Map<String, List<String>>
+    ): String? {
+        val path = uri.substringBefore('?').trimEnd('/')
+        return when (path) {
+            "/api/fs_zip" -> params["path"]?.firstOrNull()
+                ?.takeIf { it.isNotEmpty() }?.let { "fs:$it" }
+            "/api/media_zip" -> {
+                val tokens = params["tokens"]?.firstOrNull().orEmpty()
+                    .split(',').filter { it.isNotEmpty() }
+                    .distinct().sorted()
+                val paths = params["paths"].orEmpty()
+                    .filter { it.isNotEmpty() }.sorted()
+                if (tokens.isEmpty() && paths.isEmpty()) {
+                    null
+                } else {
+                    "media:" + tokens.joinToString(",") + "|" +
+                        paths.joinToString("\u0001")
+                }
+            }
+            else -> null
+        }
+    }
+
+    /** Kunci target dari URL relatif target yang dikirim klien
+     *  saat mencetak token `zt` (issue #3056): query diurai dan
+     *  di-URL-decode seperti parameter sesi NanoHTTPD, parameter
+     *  `zt` sendiri diabaikan. Murni. */
+    fun zipTokenTargetKeyForUrl(url: String): String? {
+        val uri = url.substringBefore('?')
+        val query = url.substringAfter('?', "")
+        val params = mutableMapOf<String, MutableList<String>>()
+        for (pair in query.split('&')) {
+            if (pair.isEmpty()) continue
+            val key = runCatching {
+                URLDecoder.decode(pair.substringBefore('='), "UTF-8")
+            }.getOrDefault(pair.substringBefore('='))
+            if (key == "zt") continue
+            val value = runCatching {
+                URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+            }.getOrDefault(pair.substringAfter('=', ""))
+            params.getOrPut(key) { mutableListOf() }.add(value)
+        }
+        return zipTokenTargetKey(uri, params)
     }
 
     /** Redaksi secret pada query untuk log request: token sesi/media, PIN,
@@ -487,10 +543,15 @@ object ServerSecurity {
         }
         // Kurung form bersarang (issue #2612: `user[token]`,
         // `token[]`) dibaca pemisah komponen, sama seperti
-        // server PHP/Rails mem-parse parameter itu.
+        // server PHP/Rails mem-parse parameter itu. Digit di
+        // awal nama dipangkas seperti pemisah awal (issue
+        // #3053: `9token` komponen katanya tetap token, pola
+        // utama mewajibkan kata kunci di batas komponen).
         val trimmed = unescaped.toString()
             .replace('[', '_').replace(']', '_')
             .replace(' ', '_').replace('\t', '_')
+            .trim('_', '.', '-')
+            .trimStart { it.isDigit() }
             .trim('_', '.', '-')
         if (trimmed.isEmpty()) return false
         // Nama CSRF baku Django (issue #2619) yang fused-nya
@@ -611,7 +672,7 @@ object ServerSecurity {
     private fun isLogNameChar(c: Char): Boolean =
         c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' ||
             c == '.' || c == '_' || c == '-' || c == '%' ||
-            c == '[' || c == ']'
+            c == '[' || c == ']' || c == '+'
 
     /** Akhir pemisah nama/nilai yang mulai di [j], atau -1:
      *  whitespace literal/terenkode (`%20`/`%09`/`+`) opsional,
@@ -691,7 +752,13 @@ object ServerSecurity {
      *  karakter sebelumnya meloloskan nama rahasia yang lebih
      *  panjang dari itu, issue #2990) dan memvonis nama
      *  hasil decode dengan pola yang sama persis, jadi penjaga
-     *  hitung tetap berlaku. Hanya bentuk ber-`%`/`+` yang
+     *  hitung tetap berlaku. Nama ber-spasi terenkode (issue
+     *  #3053: `access%20token`, `api%09key`, ganda-terenkode
+     *  `access%2520token`, dan bentuk form `access+token`/
+     *  `api+key`) ikut dinilai di sini: `+` dibaca spasi seperti
+     *  form encoding dan hasil decode ber-spasi diteruskan ke
+     *  vonis yang memang membaca spasi sebagai pemisah
+     *  komponen. Hanya bentuk ber-`%`/`+` yang
      *  disentuh; bentuk polos tetap urusan pola utama. Nilai
      *  berhenti di `&` mentah, sama seperti LOG_SECRET_RE.
      *  Nama yang tak rahasia tak menelan nilainya: pemindaian
@@ -712,7 +779,8 @@ object ServerSecurity {
                     if (sepEnd >= 0) {
                         val rawName = text.substring(i, j)
                         val sep = text.substring(j, sepEnd)
-                        if (rawName.contains('%') || sep.contains('%') ||
+                        if (rawName.contains('%') || rawName.contains('+') ||
+                            sep.contains('%') ||
                             sep.contains('+') || sep.contains('&') ||
                             sep.contains('\\') || sep.contains('>') ||
                             sep.contains(":=") ||
@@ -732,12 +800,13 @@ object ServerSecurity {
                             // sesudah lapis kedua.
                             val decoded = percentDecodeNameForLog(
                                 percentDecodeNameForLog(rawName)
-                            )
+                            ).replace('+', ' ')
                             if (decoded.isNotEmpty() && decoded.all {
                                     it in 'A'..'Z' || it in 'a'..'z' ||
                                         it in '0'..'9' || it == '_' ||
                                         it == '.' || it == '-' ||
-                                        it == '[' || it == ']'
+                                        it == '[' || it == ']' ||
+                                        it == ' ' || it == '\t'
                                 } &&
                                 verdictCache.getOrPut(decoded) {
                                     isSecretNameForLog(decoded)
@@ -1102,22 +1171,41 @@ object ServerSecurity {
         while (i < inner.length) {
             val c = inner[i]
             val prevOk = i == 0 || !inner[i - 1].isLetterOrDigit()
-            if (!prevOk || !(c.isLetter() || c in "_.-")) {
+            if (!prevOk || !(c.isLetterOrDigit() || c in "_.-")) {
                 out.append(c)
                 i++
                 continue
             }
             var j = i
-            while (j < inner.length &&
-                (inner[j].isLetterOrDigit() || inner[j] in "_.-")
-            ) {
-                j++
+            while (j < inner.length) {
+                if (inner[j].isLetterOrDigit() || inner[j] in "_.-") {
+                    j++
+                    continue
+                }
+                // Escape unicode telanjang di dalam nama (issue
+                // #3053: `tok\u0065n` dibaca penerima sebagai
+                // `token`): tangkap utuh agar vonis nama yang
+                // men-decode escape itu menerima nama lengkapnya,
+                // bukan potongan sebelum backslash.
+                if (inner[j] == '\\' && j + 5 < inner.length &&
+                    inner[j + 1] == 'u' &&
+                    inner.substring(j + 2, j + 6).all {
+                        it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                    }
+                ) {
+                    j += 6
+                    continue
+                }
+                break
             }
             val name = inner.substring(i, j)
             var k = j
-            // Kutip penutup nama berkutip yang membuka sebelum nama.
+            // Kutip penutup nama berkutip yang membuka sebelum
+            // nama; kutip tak berpasangan (`'token"=…`, issue
+            // #3053) tetap dibaca penutup agar pemisah sesudahnya
+            // terlihat.
             if (k < inner.length && inner[k] in "\"'" && i > 0 &&
-                inner[i - 1] == inner[k]
+                inner[i - 1] in "\"'"
             ) {
                 k++
             }
@@ -2570,6 +2658,22 @@ object ServerSecurity {
     ): Boolean =
         activeChunks == 0 && nowMs - lastUseMs > retentionMs
 
+    /** Tmp upload yatim boleh disapu cleanup berkala (issue
+     *  #3058): lock tak ada/sudah boleh dibuang, tak sedang
+     *  difinalisasi, dan mtime diam melewati retensi. Vonis ini
+     *  wajib dinilai + dieksekusi di dalam gerbang pembuatan
+     *  lock upload yang sama, dengan umur mtime dinilai ulang
+     *  di dalam gerbang — cek-lalu-hapus tanpa gerbang bisa
+     *  menghapus tmp yang baru saja mulai ditulis ulang chunk 0
+     *  ID yang dipakai ulang. Murni agar bisa diuji. */
+    fun isOrphanUploadTmpDeletable(
+        lockAbsentOrPrunable: Boolean,
+        finalizing: Boolean,
+        mtimeAgeMs: Long,
+        retentionMs: Long
+    ): Boolean =
+        lockAbsentOrPrunable && !finalizing && mtimeAgeMs > retentionMs
+
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML
      *  polos tak bisa memasang header X-Requested-With, jadi /api/login
@@ -2981,12 +3085,18 @@ object ServerSecurity {
     fun shareContentStamp(inode: Long?, size: Long, mtime: Long, ctime: Long?): String =
         "${inode ?: -1}:$size:$mtime:${ctime ?: -1}"
 
-    /** Cap isi item contentUri (issue #2352): URI + ukuran + mtime +
+    /** Cap isi item contentUri (issue #2352): ukuran + mtime + URI +
      *  nama tampil. Tanpa ini tautan share item MediaStore/SAF tak
      *  terikat isi — isi di balik URI yang berganti selama TTL ikut
-     *  tersaji lewat tautan lama. Murni. */
+     *  tersaji lewat tautan lama. Ukuran/mtime ditaruh di depan
+     *  (issue #3052) agar vonis sentinel di [isShareStampMatch]
+     *  membaca posisinya persis: URI dan nama tampil sama-sama
+     *  bisa memuat titik dua sehingga format lama (URI di depan)
+     *  tak bisa diurai balik dengan pasti. Cap format lama yang
+     *  masih hidup di memori gagal-tertutup di vonis yang sama.
+     *  Murni. */
     fun shareUriStamp(uri: String, size: Long, mtime: Long, name: String): String =
-        "uri:$uri:$size:$mtime:$name"
+        "uri:$size:$mtime:$uri:$name"
 
     /** Ukuran satu jendela sampel isi cap share API <27. */
     private const val SHARE_SAMPLE_BYTES = 64L * 1024
@@ -3042,17 +3152,26 @@ object ServerSecurity {
      *  dirinya sendiri (issue #2870): tanpa identitas stat/hash,
      *  cap melemah jadi ukuran+mtime yang bisa dipertahankan
      *  penimpa in-place, jadi gagal-tertutup — pemilik membuat
-     *  tautan baru saat stat kembali sehat. Murni; nilai harapan
-     *  dibuktikan port Python 1:1. */
+     *  tautan baru saat stat kembali sehat. Cap URI hasil query
+     *  gagal (ukuran/mtime sentinel -1, issue #3052) gagal-
+     *  tertutup dengan cara yang sama: provider tanpa kolom
+     *  DATE_MODIFIED memberi mtime -1 sehingga ikatan tinggal
+     *  ukuran+nama dan timpa seukuran tak terdeteksi. Murni;
+     *  nilai harapan dibuktikan port Python 1:1. */
     fun isShareStampMatch(stored: String, current: String): Boolean {
         if (stored.isEmpty() || current.isEmpty()) return false
         if (stored != current) return false
-        if (!stored.startsWith("uri:")) {
-            val parts = stored.split(':')
-            if (parts.size == 4 || parts.size == 5) {
-                if (parts[0] == "-1" || parts[3] == "-1") return false
-                if (parts.size == 5 && parts[4] == "h-") return false
-            }
+        if (stored.startsWith("uri:")) {
+            val parts = stored.split(':', limit = 4)
+            if (parts.size < 4) return false
+            val size = parts[1].toLongOrNull() ?: return false
+            val mtime = parts[2].toLongOrNull() ?: return false
+            return size >= 0 && mtime >= 0
+        }
+        val parts = stored.split(':')
+        if (parts.size == 4 || parts.size == 5) {
+            if (parts[0] == "-1" || parts[3] == "-1") return false
+            if (parts.size == 5 && parts[4] == "h-") return false
         }
         return true
     }

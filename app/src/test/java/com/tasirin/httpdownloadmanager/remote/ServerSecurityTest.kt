@@ -33,6 +33,45 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun zipToken_terikatSatuTargetPersis() {
+        // Issue #3056: kunci target dari URL yang dinyatakan saat
+        // mencetak token wajib sama dengan kunci dari parameter
+        // sesi sajian, dan target lain menghasilkan kunci beda.
+        // Ekspektasi dibuktikan port-3056-zip-token-bind.py.
+        assertEquals(
+            ServerSecurity.zipTokenTargetKey(
+                "/api/fs_zip", mapOf("path" to listOf("f:/storage/Download"))
+            ),
+            ServerSecurity.zipTokenTargetKeyForUrl(
+                "/api/fs_zip?path=f%3A%2Fstorage%2FDownload"
+            )
+        )
+        assertNull(ServerSecurity.zipTokenTargetKeyForUrl("/api/fs_zip"))
+        assertNull(ServerSecurity.zipTokenTargetKeyForUrl("/api/other?path=x"))
+        assertEquals(
+            ServerSecurity.zipTokenTargetKey(
+                "/api/media_zip",
+                mapOf(
+                    "tokens" to listOf("b,a"),
+                    "paths" to listOf("f:/y", "f:/x")
+                )
+            ),
+            ServerSecurity.zipTokenTargetKeyForUrl(
+                "/api/media_zip?paths=f%3A%2Fx&tokens=a%2Cb" +
+                    "&paths=f%3A%2Fy&zt=zzz"
+            )
+        )
+        // Wiring: mint mewajibkan target, pemakaian pertama
+        // mengonsumsi, klien remote menyatakan targetnya.
+        val server = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(server.contains("zipTokenTargetKeyForUrl("))
+        assertTrue(server.contains("live.targetKey != targetKey"))
+        assertTrue(server.contains("burned.targetKey == targetKey"))
+    }
+
+    @Test
     fun redactUri_tokenShareDanStreamPartDisamarkan_idBiasaTampil() {
         // /share/<token> setara password: wajib disensor di log/ekspor TXT.
         assertEquals("/share/<redacted>", ServerSecurity.redactUriForLog("/share/AbC123xYz"))
@@ -739,6 +778,54 @@ class ServerSecurityTest {
         assertEquals(
             "{\"items\":[1,2,3]}",
             ServerSecurity.redactLogTextForExport("{\"items\":[1,2,3]}")
+        )
+    }
+
+    @Test
+    fun redact_namaBerSpasiTerenkodeDanEscapeTelanjangDisamarkan() {
+        // Issue #3053: nama kredensial ber-spasi yang bepergian
+        // terenkode di query (bentuk form `+`, `%20`/`%09`, dan
+        // ganda-terenkode) sebelumnya lolos karena gerbang
+        // charset menolak hasil decode ber-spasi dan `+` tak
+        // pernah menjadi satu nama; escape unicode telanjang di
+        // pasangan tertanam ekspor berhenti di backslash.
+        // Ekspektasi dibuktikan port-3053-secret-space-name.py.
+        val queryCases = mapOf(
+            "?access+token=ZZZ123" to "?access+token=<redacted>",
+            "?access%20token=ZZZ123" to "?access%20token=<redacted>",
+            "?api+key=ZZZ123" to "?api+key=<redacted>",
+            "?api%09key=ZZZ123" to "?api%09key=<redacted>",
+            "?access%2520token=ZZZ123" to "?access%2520token=<redacted>",
+            "?a=1&access+token=ZZZ123&b=2"
+                to "?a=1&access+token=<redacted>&b=2"
+        )
+        for ((input, expected) in queryCases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        val exportCases = mapOf(
+            "x=tok\\u0065n=ZZZ123" to "x=tok\\u0065n=<redacted>",
+            "x=9token=ZZZ123" to "x=9token=<redacted>",
+            "x='token\"=ZZZ123" to "x='token\"=<redacted>"
+        )
+        for ((input, expected) in exportCases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Penjaga hitung dan nama jinak ber-`+` tetap tampil.
+        assertEquals(
+            "?token+count=3",
+            ServerSecurity.redactQueryForLog("?token+count=3")
+        )
+        assertEquals(
+            "?access%20count=3",
+            ServerSecurity.redactQueryForLog("?access%20count=3")
+        )
+        assertEquals(
+            "?foo+bar=ZZZ123",
+            ServerSecurity.redactQueryForLog("?foo+bar=ZZZ123")
+        )
+        assertEquals(
+            "foo=bar",
+            ServerSecurity.redactLogTextForExport("foo=bar")
         )
     }
 
@@ -3724,6 +3811,38 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isUploadLockPrunable(now - retention - 1, 1, now, retention))
         assertFalse(ServerSecurity.isUploadLockPrunable(now - retention, 0, now, retention))
         assertFalse(ServerSecurity.isUploadLockPrunable(now, 0, now, retention))
+        // Issue #3058: vonis sapuan tmp yatim + wiring gerbangnya.
+        // Ekspektasi dibuktikan port-3058-orphan-tmp-race.py.
+        assertTrue(
+            ServerSecurity.isOrphanUploadTmpDeletable(
+                true, false, retention + 1, retention
+            )
+        )
+        assertFalse(
+            ServerSecurity.isOrphanUploadTmpDeletable(
+                true, false, retention, retention
+            )
+        )
+        assertFalse(
+            ServerSecurity.isOrphanUploadTmpDeletable(
+                false, false, retention + 1, retention
+            )
+        )
+        assertFalse(
+            ServerSecurity.isOrphanUploadTmpDeletable(
+                true, true, retention + 1, retention
+            )
+        )
+        val server = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val sweepAt = server.indexOf("isOrphanUploadTmpDeletable(")
+        assertTrue("sapuan tmp yatim harus memakai vonis murni", sweepAt >= 0)
+        val gateAt = server.lastIndexOf("synchronized(uploadLockGate)", sweepAt)
+        assertTrue(
+            "cek + hapus tmp yatim wajib di dalam uploadLockGate",
+            gateAt >= 0 && sweepAt - gateAt < 2_000
+        )
     }
 
     @Test
@@ -4053,6 +4172,28 @@ class ServerSecurityTest {
             uriStamp, ServerSecurity.shareUriStamp("content://x/1", 11L, 5L, "a.mp4")))
         assertFalse(ServerSecurity.isShareStampMatch(
             uriStamp, ServerSecurity.shareUriStamp("content://x/1", 10L, 6L, "a.mp4")))
+        // Issue #3052: cap URI hasil query gagal (sentinel -1)
+        // gagal-tertutup seperti cap stat gagal -- tak cocok
+        // bahkan dengan dirinya sendiri, dan provider tanpa
+        // DATE_MODIFIED (mtime -1) tak melemah jadi ikatan
+        // ukuran+nama yang lolos timpa seukuran. Ekspektasi
+        // dibuktikan port-3052-share-uri-stamp.py.
+        assertEquals("uri:10:5:content://x/1:a.mp4", uriStamp)
+        val uriGagal = ServerSecurity.shareUriStamp("content://x/1", -1L, -1L, "")
+        assertFalse(ServerSecurity.isShareStampMatch(uriGagal, uriGagal))
+        val uriTanpaMtime = ServerSecurity.shareUriStamp("content://x/1", 10L, -1L, "a.mp4")
+        assertFalse(ServerSecurity.isShareStampMatch(uriTanpaMtime, uriTanpaMtime))
+        val uriTanpaSize = ServerSecurity.shareUriStamp("content://x/1", -1L, 5L, "a.mp4")
+        assertFalse(ServerSecurity.isShareStampMatch(uriTanpaSize, uriTanpaSize))
+        // Ukuran/mtime nol adalah nilai nyata, tetap cocok; nama
+        // ber-kolon tak menggeser posisi ukuran/mtime.
+        val uriNol = ServerSecurity.shareUriStamp("content://x/1", 0L, 0L, "a.mp4")
+        assertTrue(ServerSecurity.isShareStampMatch(uriNol, uriNol))
+        val uriKolon = ServerSecurity.shareUriStamp("content://x/1", 10L, 5L, "a:b:c.mp4")
+        assertTrue(ServerSecurity.isShareStampMatch(uriKolon, uriKolon))
+        // Format cap URI lama (URI di depan) gagal-tertutup.
+        val uriLama = "uri:content://x/1:10:5:a.mp4"
+        assertFalse(ServerSecurity.isShareStampMatch(uriLama, uriLama))
     }
 
     @Test

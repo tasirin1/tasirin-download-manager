@@ -120,6 +120,41 @@ class ZipCreatorTest {
     }
 
     @Test
+    fun `zip entry names fold case and unicode normalization`() {
+        // Issue #3055: A.txt/a.txt/A.TXT sah berdampingan di
+        // Android tetapi saling menimpa saat diekstrak ke
+        // filesystem tak peka kapital; varian NFC/NFD sama di
+        // macOS. Ekspektasi dibuktikan port Python 1:1
+        // (port-3055-zip-name-fold.py).
+        val used = mutableMapOf<String, Int>()
+        assertEquals("A.txt", ZipCreator.uniqueZipName("A.txt", used))
+        assertEquals("a (1).txt", ZipCreator.uniqueZipName("a.txt", used))
+        assertEquals("A (2).TXT", ZipCreator.uniqueZipName("A.TXT", used))
+
+        val folderVsFile = mutableMapOf<String, Int>()
+        assertEquals("Foo", ZipCreator.uniqueZipName("Foo", folderVsFile))
+        assertEquals("foo (1)", ZipCreator.uniqueZipName("foo", folderVsFile))
+
+        val nested = mutableMapOf<String, Int>()
+        assertEquals("Dir/A.txt", ZipCreator.uniqueZipName("Dir/A.txt", nested))
+        assertEquals("dir/a (1).txt", ZipCreator.uniqueZipName("dir/a.txt", nested))
+        assertEquals("Dir.v1/file", ZipCreator.uniqueZipName("Dir.v1/file", nested))
+        assertEquals(
+            "dir.v1/FILE (1)",
+            ZipCreator.uniqueZipName("dir.v1/FILE", nested)
+        )
+
+        val unicode = mutableMapOf<String, Int>()
+        val nfc = "caf\u00e9.txt"
+        val nfd = "cafe\u0301.txt"
+        assertEquals(nfc, ZipCreator.uniqueZipName(nfc, unicode))
+        assertEquals(
+            "cafe\u0301 (1).txt",
+            ZipCreator.uniqueZipName(nfd, unicode)
+        )
+    }
+
+    @Test
     fun `recursive zip deduplicates normalized entry names`() {
         val root = temp.newFolder("dup")
         // Dua nama berbeda yang ternormalisasi sama (kontrol C0 -> '_'):

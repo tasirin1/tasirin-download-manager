@@ -124,14 +124,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private val shareTokens = ConcurrentHashMap<String, ShareEntry>()
     private val shareLock = Any()
     /** Token unduh ZIP sekali-pakai untuk navigasi anchor fallback (tak bisa
-     *  membawa header XHR): nilai = kedaluwarsa ms. Dipakai sekali lalu hangus. */
-    private val zipDlTokens = ConcurrentHashMap<String, Long>()
+     *  membawa header XHR): terikat SATU target ZIP persis (issue
+     *  #3056) + kedaluwarsa ms. Pemakaian pertama range apa pun
+     *  mengonsumsinya lalu hangus ke peta terbakar. */
+    private class ZipDlToken(val expiresAt: Long, val targetKey: String)
+    private val zipDlTokens = ConcurrentHashMap<String, ZipDlToken>()
 
-    /** Token zt yang sudah terbakar oleh request awalnya (issue #1240):
-     *  tetap dikenali sampai kedaluwarsa HANYA untuk request Range
-     *  lanjutan bersesi — nilai = kedaluwarsa ms, sama dengan token
-     *  hidupnya. Inisiasi baru dengan token terbakar ditolak. */
-    private val zipDlBurnedTokens = ConcurrentHashMap<String, Long>()
+    /** Token zt yang sudah terbakar oleh request pertamanya (issue
+     *  #1240, diikat target issue #3056): tetap dikenali sampai
+     *  kedaluwarsa HANYA untuk request Range lanjutan target yang
+     *  sama. Inisiasi baru atau target lain ditolak. */
+    private val zipDlBurnedTokens = ConcurrentHashMap<String, ZipDlToken>()
     private val lifecycleLock = Any()
     // Penanda generasi stop: startServer berjalan sebagian di LUAR
     // lifecycleLock (tidur antar-retry tak boleh memblokir request),
@@ -382,7 +385,28 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Kembalikan JSON snapshot cache untuk throttle request. */
     private fun snapshotPayloadCached(): String = lastSnapshotJson
 
-    override fun serve(session: IHTTPSession): Response {
+    /** Pintu masuk NanoHTTPD: setiap respons yang keluar
+     *  dibungkus penjaga macet tulis (issue #3032) agar klien
+     *  yang berhenti membaca tak menahan worker tanpa batas. */
+    override fun serve(session: IHTTPSession): Response =
+        guardResponseWriteStall(serveInternal(session))
+
+    /** Dispatch + penjaga desync body tak terbaca (issue
+     *  #3057): respons untuk request ber-body yang handlernya
+     *  tak mengonsumsi body wajib menutup koneksi, apa pun
+     *  cabang dispatch yang menjawabnya. */
+    private fun serveInternal(session: IHTTPSession): Response {
+        val response = serveDispatch(session)
+        if (shouldCloseForUnreadBody(
+                session.method.name, session.uri, session.headers
+            )
+        ) {
+            response.closeConnection()
+        }
+        return response
+    }
+
+    private fun serveDispatch(session: IHTTPSession): Response {
         // Header request ini utuh terbaca (issue #2988): anggaran
         // header keep-alive berikutnya meng-arm ulang dari bacaan
         // pertamanya, tak mewarisi sisa anggaran request ini.
@@ -502,7 +526,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     session.method == Method.POST && session.uri == "/api/fs_action" -> fsAction(session)
                     session.method == Method.GET && session.uri == "/api/fs_zip" -> fsZip(session)
                     session.method == Method.GET && session.uri == "/api/media_zip" -> mediaZip(session)
-                    session.method == Method.GET && session.uri == "/api/zip_token" -> mintZipDlToken()
+                    session.method == Method.GET && session.uri == "/api/zip_token" -> mintZipDlToken(session)
                     session.method == Method.GET && session.uri.startsWith("/file/") -> serveFile(session)
                     session.method == Method.POST && session.uri == "/api/logout" -> logout()
                     else -> newFixedLengthResponse(
@@ -795,16 +819,33 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     f.name.endsWith(".tmp")
                 ) {
                     val id = f.name.removePrefix("up_").removeSuffix(".tmp")
-                    val lock = uploadLocks[id]
-                    if ((lock == null ||
+                    // Cek + hapus di dalam gerbang pembuatan lock
+                    // yang sama (issue #3058): chunk 0 ID yang
+                    // dipakai ulang membuat/menyegarkan lock-nya di
+                    // uploadLockFor di bawah gerbang ini, jadi
+                    // penulis yang lebih dulu membuat lock segar/
+                    // aktif dan vonis menolak hapus, sedangkan
+                    // penyapu yang lebih dulu menghapus yatim
+                    // sebelum lock lahir dan chunk 0 sesudahnya
+                    // membuat tmp baru. Umur mtime dinilai ulang
+                    // di dalam gerbang, bukan dari potret awal tick.
+                    synchronized(uploadLockGate) {
+                        val freshNow = System.currentTimeMillis()
+                        val lock = uploadLocks[id]
+                        val lockAbsentOrPrunable = lock == null ||
                             ServerSecurity.isUploadLockPrunable(
                                 lock.lastUse.get(), lock.active.get(),
-                                now, UPLOAD_IDLE_RETENTION_MS
-                            )) &&
-                        now - f.lastModified() > UPLOAD_IDLE_RETENTION_MS &&
-                        !finalizingUploads.containsKey(id)
-                    ) {
-                        f.delete()
+                                freshNow, UPLOAD_IDLE_RETENTION_MS
+                            )
+                        if (ServerSecurity.isOrphanUploadTmpDeletable(
+                                lockAbsentOrPrunable,
+                                finalizingUploads.containsKey(id),
+                                freshNow - f.lastModified(),
+                                UPLOAD_IDLE_RETENTION_MS
+                            )
+                        ) {
+                            f.delete()
+                        }
                     }
                 }
             }
@@ -818,8 +859,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // zipDlTokens + token terbakar: entry kedaluwarsa (TTL 120 dtk)
         if (zipDlTokens.isNotEmpty() || zipDlBurnedTokens.isNotEmpty()) {
             val nowZip = System.currentTimeMillis()
-            zipDlTokens.entries.removeIf { it.value < nowZip }
-            zipDlBurnedTokens.entries.removeIf { it.value < nowZip }
+            zipDlTokens.entries.removeIf { it.value.expiresAt < nowZip }
+            zipDlBurnedTokens.entries.removeIf { it.value.expiresAt < nowZip }
         }
         // mediaMetaCache: entry melewati MEDIA_META_TTL_MS (60 dtk).
         // Komentar menyebut nama konstantanya, bukan angka lepas, agar
@@ -5796,64 +5837,27 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             "mkdir" -> {
                 if (!isNameValid(name)) return false
-                // Kanonikal induk tepercaya (issue #2110): cabang ini
-                // satu-satunya cabang tulis tanpa pola #2078 — tak ada
-                // tangkapan kanonikal, tak ada verifikasi ulang, tak ada
-                // fsModifyGate — padahal mkdirs() mengikuti induk yang
-                // ditukar symlink ke folder korban di antara cek
-                // isFsPathAllowed di pintu masuk dan pemakaian path.
-                // mkdirs() membuat induk perantara yang hilang juga,
-                // jadi induk yang benar-benar dipakai bukan string path
-                // (yang mungkin belum ada) melainkan leluhur terdalam
-                // yang ADA: kanonikalnyalah yang ditangkap dan
-                // diverifikasi ulang. Tangkap + verifikasi + mkdirs
-                // di dalam gerbang yang sama (pola cabang delete):
-                // tak ada operasi pindah dalam proses yang bisa menyela
-                // antara vonis aman dan pembuatan direktori.
+                // Satu folder di folder aktif yang SUDAH ada
+                // (issue #3054): path yang belum ada sebelumnya
+                // menciptakan seluruh rantai perantara sekaligus
+                // lewat mkdirs(), bukan satu folder seperti UI
+                // janjikan. Pembuatan satu tingkatnya diverifikasi
+                // per komponen di dalam gerbang yang sama (pola
+                // cabang delete) agar induk yang ditukar symlink
+                // tak mengarahkan pembuatan keluar root.
                 synchronized(fsModifyGate) {
-                    runCatching {
-                        val existingAncestor =
-                            generateSequence(file) { it.parentFile }
-                                .firstOrNull { it.isDirectory }
-                        val trustedAncestorCanon = existingAncestor?.let {
-                            runCatching { it.canonicalFile.absolutePath }.getOrNull()
-                        }
-                        // Verifikasi ulang sebelum mkdirs (issue #2110):
-                        // induk yang ditukar symlink membuat mkdirs
-                        // mendarat di folder korban.
-                        if (existingAncestor == null || trustedAncestorCanon == null ||
-                            !isFsPathAllowed(trustedAncestorCanon) ||
-                            !dirStillCanonical(existingAncestor, trustedAncestorCanon)
-                        ) return@runCatching false
+                    if (!file.isDirectory) {
+                        false
+                    } else {
                         val target = File(file, name)
-                        val created = target.mkdirs()
+                        val created = !target.exists() &&
+                            createDirChainVerified(target)
                         if (created) {
-                            // Pasca-cek (issue #2110): tangkapan di atas
-                            // bisa sudah tertukar sebelum ditangkap
-                            // (jendela antara cek pintu masuk dan
-                            // tangkapan), dan symlink bisa ditanam pada
-                            // komponen perantara yang hilang di antara
-                            // verifikasi ulang dan mkdirs — keduanya
-                            // membuat direktori baru mendarat di luar
-                            // root. Kanonikal hasil akhir dinilai
-                            // langsung terhadap root, bukan terhadap
-                            // tangkapan. Bila mendarat di luar root,
-                            // hapus daun yang baru dibuat (hanya itu
-                            // yang pasti milik operasi ini; perantara
-                            // yang ditanam penyerang atau sudah ada
-                            // sebelumnya jangan disentuh) lalu
-                            // gagal-tertutup.
-                            val targetCanon =
-                                runCatching { target.canonicalPath }.getOrNull()
-                            if (targetCanon == null || !isFsPathAllowed(targetCanon)) {
-                                runCatching { target.delete() }
-                                return@runCatching false
-                            }
                             invalidateFsMediaCache()
                             invalidateGalleryCache()
                         }
                         created
-                    }.getOrDefault(false)
+                    }
                 }
             }
             else -> false
@@ -6146,18 +6150,94 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         return null
     }
 
+    /** Buat rantai direktori [dir] satu komponen sekali jalan
+     *  dengan verifikasi per komponen (issue #3054): `mkdirs()`
+     *  polos menciptakan seluruh rantai sekaligus dan komponen
+     *  tengah yang ditukar symlink keluar root di antara cek
+     *  leluhur dan pembuatan membuat direktori perantara
+     *  tercipta di luar root, sedangkan pembersihan lama hanya
+     *  menghapus daun. Di sini tiap komponen dibuat dengan
+     *  `mkdir()` satu tingkat: induk diverifikasi ulang terhadap
+     *  kanonikal harapan sebelum membuat, dan kanonikal hasil
+     *  wajib persis kanonikal-induk + nama komponen serta di
+     *  dalam root sebelum komponen berikut dibuat — penukaran
+     *  hanya bisa mengenai komponen yang sedang dibuat, dan
+     *  kegagalan menghapus komponen kosong buatan operasi ini
+     *  terbalik (daun dulu) sehingga tak ada perantara yatim.
+     *  Direktori yang sudah ada diterima hanya bila kanonikalnya
+     *  di dalam root. Algoritma dibuktikan port Python 1:1
+     *  (port-3054-mkdir-chain.py). */
+    private fun createDirChainVerified(dir: File): Boolean {
+        if (dir.isDirectory) {
+            val canon = runCatching { dir.canonicalPath }.getOrNull()
+            return canon != null && isFsPathAllowed(canon)
+        }
+        val missing = mutableListOf<File>()
+        var cur: File? = dir
+        while (cur != null && !cur.isDirectory) {
+            // Komponen tengah yang ada tapi bukan direktori
+            // (berkas/symlink rusak) tak boleh dilewati.
+            if (cur.exists()) return false
+            missing.add(cur)
+            cur = cur.parentFile
+        }
+        val ancestor = cur ?: return false
+        val ancestorCanon = runCatching {
+            ancestor.canonicalFile.absolutePath
+        }.getOrNull() ?: return false
+        if (!isFsPathAllowed(ancestorCanon) ||
+            !dirStillCanonical(ancestor, ancestorCanon)
+        ) {
+            return false
+        }
+        val created = mutableListOf<File>()
+        fun fail(): Boolean {
+            // Hanya direktori kosong buatan operasi ini yang
+            // dihapus (delete gagal pada yang tak kosong).
+            for (component in created.asReversed()) {
+                runCatching { component.delete() }
+            }
+            return false
+        }
+        var expectedParentCanon = ancestorCanon
+        for (component in missing.asReversed()) {
+            val parent = component.parentFile ?: return fail()
+            if (!dirStillCanonical(parent, expectedParentCanon)) {
+                return fail()
+            }
+            if (component.mkdir()) {
+                created.add(component)
+            } else if (!component.isDirectory) {
+                return fail()
+            }
+            val canon = runCatching {
+                component.canonicalFile.absolutePath
+            }.getOrNull() ?: return fail()
+            val expected = expectedParentCanon.trimEnd('/') +
+                "/" + component.name
+            if (canon != expected || !isFsPathAllowed(canon)) {
+                return fail()
+            }
+            expectedParentCanon = canon
+        }
+        return dir.isDirectory
+    }
+
     private fun moveMediaToFile(uri: Uri, dest: String): Boolean {
         if (!isFsPathAllowed(dest)) return false
         val dir = File(dest)
-        if (!dir.isDirectory && !dir.mkdirs()) return false
+        // Rantai tujuan dibuat per komponen terverifikasi
+        // (issue #3054), bukan mkdirs() polos.
+        if (!createDirChainVerified(dir)) return false
         // Kanonikal induk tepercaya (issue #2078): ditangkap SEBELUM
         // query IPC DISPLAY_NAME di bawah — jendela lebar tempat
         // penanam bisa menukar folder tujuan dengan symlink ke folder
         // korban. Klaim nanti memverifikasi patokan ini, jadi penukaran
         // selama IPC tertangkap sebelum byte apa pun ditulis.
         val trustedDirCanon = runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: return false
-        // (issue #2265) Nilai tangkapan terhadap root: mkdirs di atas
-        // adalah jendela penukaran terlebar di situs ini.
+        // (issue #2265) Nilai tangkapan terhadap root: pembuatan
+        // rantai di atas adalah jendela penukaran terlebar di
+        // situs ini.
         if (!isFsPathAllowed(trustedDirCanon)) return false
         val sourceName = mediaStoreName(uri) ?: return false
         // DISPLAY_NAME dari provider tak boleh dipercaya mentah: separator
@@ -6746,7 +6826,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  Dipanggil via XHR ber-header + cookie sesi valid (di dalam cabang pinOk),
      *  sehingga CSRF tag-img tak bisa mencetaknya; tokennya pun tak terbaca
      *  lintas-origin tanpa CORS. */
-    private fun mintZipDlToken(): Response {
+    private fun mintZipDlToken(session: IHTTPSession): Response {
+        // Token terikat target yang dinyatakan klien saat mencetak
+        // (issue #3056): tanpa target sah tak ada token, supaya
+        // token tak bisa dipakai memicu ZIP path mana pun.
+        val targetKey = ServerSecurity.zipTokenTargetKeyForUrl(
+            session.param("for").orEmpty()
+        ) ?: return jsonResponse(
+            JSONObject().put("ok", false).put("error", "ZIP target required")
+        )
         val token = UUID.randomUUID().toString().replace("-", "")
         // Penuh sesudah prune = tolak pencetakan baru (issue #899),
         // meniru token share #235: token yang sudah diterbitkan dan
@@ -6758,7 +6846,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (zipDlTokens.size >= MAX_ZIP_DL_TOKENS) {
                 true
             } else {
-                zipDlTokens[token] = System.currentTimeMillis() + ZIP_DL_TTL_MS
+                zipDlTokens[token] = ZipDlToken(
+                    System.currentTimeMillis() + ZIP_DL_TTL_MS, targetKey
+                )
                 false
             }
         }
@@ -6775,22 +6865,34 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         Response.Status.FORBIDDEN, "text/plain; charset=utf-8", "Forbidden"
     )
 
+    /** Kunci target ZIP request ini untuk ikatan token `zt`
+     *  (issue #3056), dari parameter sesi yang sama dengan yang
+     *  dinyatakan klien saat mencetak token. */
+    private fun zipSessionTargetKey(session: IHTTPSession): String? =
+        ServerSecurity.zipTokenTargetKey(session.uri, session.parameters)
+
     /** Intip token `zt` tanpa mengonsumsi: dipakai gerbang awal serve()
      *  (issue #1190). Konsumsi sungguhan baru terjadi di titik sajian
      *  ZIP, jadi token tidak hangus oleh penolakan PIN (401) yang
-     *  dinilai sesudah gerbang. */
+     *  dinilai sesudah gerbang. Token hanya mengintip lolos untuk
+     *  target ikatannya (issue #3056); token terbakar hanya untuk
+     *  Range lanjutan target yang sama. */
     private fun peekZipDlTokenFor(session: IHTTPSession): Boolean {
         if (session.method != Method.GET || !ServerSecurity.isZipSideEffectUri(session.uri)) return false
         val token = session.param("zt")?.trim().orEmpty()
         if (token.isEmpty()) return false
+        val targetKey = zipSessionTargetKey(session) ?: return false
         val now = System.currentTimeMillis()
         val live = zipDlTokens[token]
-        if (live != null) return now <= live
+        if (live != null) {
+            return now <= live.expiresAt && live.targetKey == targetKey
+        }
         // Token terbakar (issue #1240): hanya request Range lanjutan
-        // yang boleh lewat — inisiasi unduhan baru dengannya ditolak
-        // di sini, sehingga zt yang bocor tak bisa memulai unduhan.
+        // target yang sama yang boleh lewat — inisiasi unduhan baru
+        // atau ZIP path lain dengannya ditolak di sini, sehingga zt
+        // yang bocor tak bisa memulai unduhan (issue #3056).
         val burned = zipDlBurnedTokens[token] ?: return false
-        if (now > burned) return false
+        if (now > burned.expiresAt || burned.targetKey != targetKey) return false
         // Lanjutan sungguhan berarti offset > 0 (issue #1266): Range
         // bytes=0- adalah unduhan utuh dari awal, bukan lanjutan.
         return zipRangeStart(session) > 0
@@ -6803,68 +6905,60 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun zipRangeStart(session: IHTTPSession): Long =
         zipRangeStartOf(session.headers["range"])
 
-    /** Gerbang titik sajian ZIP (issue #1240, menyempurnakan #1210):
-     *  handler hanya terjangkau dari cabang pinOk dispatch, jadi sesi
-     *  sah selalu lolos — TETAPI token zt yang dibawa request awal
-     *  (tanpa Range) benar-benar dikonsumsi di sini agar klaim
-     *  sekali-pakai ditegakkan: zt bekas/kedaluwarsa ditolak walau
-     *  sesi sah, dan sesudah terbakar gerbang CSRF menolak replay-nya.
-     *  Request Range adalah lanjutan unduhan yang sudah terotorisasi
-     *  sesi, jadi tidak membakar token (regresi #1190/#1210). */
+    /** Gerbang titik sajian ZIP (issue #1240, diikat target dan
+     *  dikonsumsi pemakaian pertama issue #3056): handler hanya
+     *  terjangkau dari cabang pinOk dispatch, jadi request tanpa
+     *  zt (jalur sesi XHR) selalu lolos. Token hidup yang dibawa
+     *  request PERTAMA range apa pun — termasuk Range offset > 0
+     *  yang dulu membiarkannya hidup untuk memicu ZIP berulang —
+     *  dikonsumsi dan dipindah ke peta terbakar dengan ikatan
+     *  target yang sama; sesudah itu hanya Range lanjutan target
+     *  itu yang dikenali sampai kedaluwarsa. Target yang tak
+     *  cocok ditolak TANPA membakar token sah pemiliknya. */
     private fun zipServeAllowed(session: IHTTPSession): Boolean {
-        // Range dengan offset > 0 = lanjutan; Range dari nol setara
-        // tanpa Range (inisiasi) dan ikut membakar token (issue #1266)
-        // — pemutar/download manager yang membuka dengan bytes=0-
-        // tak lagi membuat zt-nya abadi sampai kedaluwarsa.
-        if (zipRangeStart(session) > 0) return true
         val token = session.param("zt")?.trim().orEmpty()
         if (token.isEmpty()) return true
-        // Kedaluwarsa ditangkap SEBELUM konsumsi menghapusnya.
-        val expiresAt = zipDlTokens[token]
-        if (!consumeZipTokenIfPresent(session)) return false
-        // Pindahkan ke peta terbakar (issue #1240): gerbang CSRF kini
-        // menolak inisiasi baru dengan token ini, tetapi Range
-        // lanjutan bersesi tetap dikenali sampai kedaluwarsa.
-        if (expiresAt != null) {
+        val targetKey = zipSessionTargetKey(session) ?: return false
+        val now = System.currentTimeMillis()
+        val live = zipDlTokens[token]
+        if (live != null) {
+            if (now > live.expiresAt || live.targetKey != targetKey) {
+                return false
+            }
+            // Konsumsi atomik: hanya pemenang remove yang membakar;
+            // request paralel target sama yang kalah melihat token
+            // terbakar di bawah (lanjutan range-nya tetap sah).
+            if (!zipDlTokens.remove(token, live)) {
+                val burned = zipDlBurnedTokens[token]
+                return burned != null && now <= burned.expiresAt &&
+                    burned.targetKey == targetKey &&
+                    zipRangeStart(session) > 0
+            }
             // Peta terbakar ikut dibatasi (issue #1267): prune yang
-            // kedaluwarsa dulu, lalu buang yang paling cepat kedaluwarsa
-            // sampai di bawah cap — siklus cetak-bakar sesi sah tak
-            // boleh menumbuhkannya tanpa batas di jendela TTL.
+            // kedaluwarsa dulu, lalu buang yang paling cepat
+            // kedaluwarsa sampai di bawah cap — siklus cetak-bakar
+            // sesi sah tak boleh menumbuhkannya tanpa batas di
+            // jendela TTL.
             synchronized(zipDlBurnedTokens) {
                 pruneZipDlTokens()
                 while (zipDlBurnedTokens.size >= MAX_ZIP_DL_BURNED_TOKENS) {
-                    val oldest = zipDlBurnedTokens.entries.minByOrNull { it.value } ?: break
+                    val oldest = zipDlBurnedTokens.entries
+                        .minByOrNull { it.value.expiresAt } ?: break
                     zipDlBurnedTokens.remove(oldest.key)
                 }
-                zipDlBurnedTokens[token] = expiresAt
+                zipDlBurnedTokens[token] = live
             }
+            return true
         }
-        return true
-    }
-
-    /** Konsumsi zt di titik sajian ZIP bila request membawanya: request
-     *  jalur header (tanpa zt) lolos apa adanya; zt yang sudah terpakai/
-     *  kedaluwarsa ditolak di sini (gerbang hanya mengintip, issue #1190). */
-    private fun consumeZipTokenIfPresent(session: IHTTPSession): Boolean {
-        val token = session.param("zt")?.trim().orEmpty()
-        if (token.isEmpty()) return true
-        return consumeZipDlTokenFor(session)
-    }
-
-    /** Konsumsi token `zt` untuk request GET ZIP tanpa header: true = token ada,
-     *  belum kedaluwarsa, dan langsung dihapus (sekali pakai; replay ditolak). */
-    private fun consumeZipDlTokenFor(session: IHTTPSession): Boolean {
-        if (session.method != Method.GET || !ServerSecurity.isZipSideEffectUri(session.uri)) return false
-        val token = session.param("zt")?.trim().orEmpty()
-        if (token.isEmpty()) return false
-        val expiresAt = zipDlTokens.remove(token) ?: return false
-        return System.currentTimeMillis() <= expiresAt
+        val burned = zipDlBurnedTokens[token] ?: return false
+        return now <= burned.expiresAt && burned.targetKey == targetKey &&
+            zipRangeStart(session) > 0
     }
 
     private fun pruneZipDlTokens() {
         val now = System.currentTimeMillis()
-        zipDlTokens.entries.removeIf { it.value < now }
-        zipDlBurnedTokens.entries.removeIf { it.value < now }
+        zipDlTokens.entries.removeIf { it.value.expiresAt < now }
+        zipDlBurnedTokens.entries.removeIf { it.value.expiresAt < now }
     }
 
     // ---------- Berbagi file via tautan sementara ----------
@@ -7038,7 +7132,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     /** Cap isi item contentUri (issue #2352): query SIZE/DISPLAY_NAME/
      *  DATE_MODIFIED provider; kolom yang tak disediakan provider
-     *  jatuh ke -1/kosong yang tetap deterministik. */
+     *  jatuh ke sentinel -1 yang gagal-tertutup di vonis cap
+     *  (issue #3052), bukan ikatan ukuran+nama saja. */
     private fun shareStampForUri(contentUri: String): String {
         val uri = contentUri.toUri()
         var size = -1L
@@ -7079,6 +7174,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val item = App.engine.items.value.find {
             it.id == id && it.state == DownloadState.COMPLETED
         } ?: return jsonResponse(JSONObject().put("ok", false).put("error", "file not found"))
+        // Berkas path yang sudah hilang/di luar root hanya akan
+        // menghasilkan tautan mati 404 saat dibuka (issue #3052):
+        // tolak saat dibuat, sejajar vonis serveShare.
+        if (!item.filePath.isNullOrEmpty()) {
+            val file = File(item.filePath)
+            val canon = runCatching { file.canonicalPath }.getOrNull()
+            if (!file.isFile || canon == null || !isFsPathAllowed(canon)) {
+                return jsonResponse(
+                    JSONObject().put("ok", false).put("error", "file not found")
+                )
+            }
+        }
         synchronized(shareLock) { pruneShares() }
         val token = UUID.randomUUID().toString().replace("-", "")
         val expiresAt = System.currentTimeMillis() + SHARE_TTL_MS
@@ -7092,11 +7199,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     ?: shareStampForUri(item.contentUri)
             else -> ""
         }
-        // Cap kosong = item tanpa lokasi yang bisa diikat isinya
-        // (issue #2991): tolak pembuatan, jangan cetak tautan
-        // 24 jam tanpa ikatan isi yang kelak bisa menyajikan
-        // path yang baru diperoleh item yang sama.
-        if (stamp.isEmpty()) {
+        // Cap yang tak bisa cocok dengan dirinya sendiri = item
+        // tanpa ikatan isi yang bisa diverifikasi (cap kosong,
+        // stat gagal, query URI sentinel -1; issue #3052): tolak
+        // pembuatan, jangan cetak tautan 24 jam yang mati saat
+        // dibuka atau menyajikan isi tanpa ikatan.
+        if (!ServerSecurity.isShareStampMatch(stamp, stamp)) {
             return jsonResponse(
                 JSONObject().put("ok", false)
                     .put("error", "file has no shareable location")
