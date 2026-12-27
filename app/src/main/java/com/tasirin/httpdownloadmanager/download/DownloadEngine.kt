@@ -5560,24 +5560,15 @@ class DownloadEngine(appContext: Context) {
             val crTotal = cr?.substringAfter('/')?.trim()?.toLongOrNull()?.takeIf { it > 0 }
             total = crTotal ?: (total + downloaded)
             rangeBudget = singleStreamRangeBudget(code, crTotal, downloaded)
-        } else if (downloaded > 0) {
-            // Server tidak mendukung resume (minta lanjut, dikirim dari awal):
-            // progres terpaksa dibuang — catat eksplisit agar tidak terlihat
-            // seperti "download ulang misterius" di log.
-            App.logEvent(
-                "DOWNLOAD ${item.fileName}: server does not support resume " +
-                    "(HTTP $code, ignoring Range) — restarting from zero, " +
-                    "${Formats.bytes(downloaded)} discarded"
-            )
-            downloaded = 0
-            // Kosongkan TANPA mengikuti symlink (#1921): writeBytes
-            // polos memotong TARGET tautan jadi 0 byte. Buka
-            // O_TRUNC|O_NOFOLLOW lalu tutup — penolakan atomik bila
-            // .part ternyata tautan.
-            openPartNoFollowOutput(partialFile, false).use { }
-            // throttle.reset(downloaded) di bawah memakai nilai 0 ini,
-            // jadi baseline batas kecepatan ikut benar setelah fallback.
         }
+        // Server tidak mendukung resume (minta lanjut, dikirim dari
+        // awal): progres terpaksa dibuang, tetapi pemotongan partial
+        // DITUNDA sampai cek ruang tujuan di bawah lolos (issue
+        // #2987). Urutan lama memotong partial lebih dulu, jadi
+        // vonis "Not enough storage" membuang progres resume
+        // permanen padahal attempt tak menulis satu byte pun —
+        // sesudah ruang dilegakan resume lama tak lagi mungkin.
+        val restartFromZero = code != 206 && downloaded > 0
         // Resume 206: byte terunduh sudah di disk, jadi yang dibutuhkan hanya
         // sisanya (total penuh menolak resume besar yang sebenarnya muat).
         val needBytes = if (code == 206) (total - downloaded).coerceAtLeast(0) else total
@@ -5592,6 +5583,23 @@ class DownloadEngine(appContext: Context) {
                         "available ${Formats.bytes(destFree)}"
                 )
             }
+        }
+        if (restartFromZero) {
+            // Catat eksplisit agar tidak terlihat seperti "download
+            // ulang misterius" di log.
+            App.logEvent(
+                "DOWNLOAD ${item.fileName}: server does not support resume " +
+                    "(HTTP $code, ignoring Range) — restarting from zero, " +
+                    "${Formats.bytes(downloaded)} discarded"
+            )
+            downloaded = 0
+            // Kosongkan TANPA mengikuti symlink (#1921): writeBytes
+            // polos memotong TARGET tautan jadi 0 byte. Buka
+            // O_TRUNC|O_NOFOLLOW lalu tutup — penolakan atomik bila
+            // .part ternyata tautan.
+            openPartNoFollowOutput(partialFile, false).use { }
+            // throttle.reset(downloaded) di bawah memakai nilai 0 ini,
+            // jadi baseline batas kecepatan ikut benar setelah fallback.
         }
 
         // Plafon byte attempt ini (issue #2666): cek pra-unduh di
