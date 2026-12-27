@@ -728,6 +728,105 @@ def _shell_hidup(run: str) -> str:
     return "\n".join(baris[n] for n in hidup if n not in buang)
 
 
+def _buang_komentar_shell(baris: str) -> str:
+    """Satu baris shell tanpa komentarnya (issue #3010).
+
+    `#` membuka komentar hanya di awal kata (awal baris atau sesudah
+    whitespace/operator) dan di luar kutip — `#` di dalam string,
+    `${#VAR}`, `${VAR#pat}`, `$#`, `10#n`, dan `foo#bar` adalah kode.
+    Tanpa ini substring gerbang yang dipindah ke komentar tetap
+    terhitung bukti walau tak pernah dieksekusi."""
+    kutip = None
+    i = 0
+    while i < len(baris):
+        c = baris[i]
+        if kutip:
+            if c == kutip and not (kutip == '"' and i > 0
+                                   and baris[i - 1] == "\\"):
+                kutip = None
+            i += 1
+            continue
+        if c in ("'", '"'):
+            kutip = c
+        elif c == "\\":
+            i += 1  # karakter ter-escape tak membuka kutip/komentar
+        elif c == "#":
+            sebelum = baris[i - 1] if i else ""
+            if sebelum in ("", " ", "\t", ";", "|", "&", "(", ")",
+                           "<", ">"):
+                return baris[:i].rstrip()
+        i += 1
+    return baris
+
+
+def _shell_kode(teks: str) -> str:
+    """Teks shell yang benar-benar kode dieksekusi (issue #3010):
+    komentar dibuang, badan heredoc data dibuang, dan segmen yang
+    hanya mencetak/menyimpan teks (echo/printf/true/:/print(),
+    penugasan string murni, deklarasi tanpa substitusi perintah)
+    dibuang — substring di dalamnya bukan bukti perintah/filter
+    itu jalan. Segmen ber-substitusi perintah dipertahankan karena
+    substitusinya memang dieksekusi (mis. filter jq di dalam
+    `PERLU=$(... | jq 'select(...)')`)."""
+    import re as _re_kode
+    hasil = []
+    delim_data = None
+    for mentah in teks.splitlines():
+        if delim_data is not None:
+            if mentah.strip() == delim_data:
+                delim_data = None
+            continue
+        baris = _buang_komentar_shell(mentah)
+        if not baris.strip():
+            continue
+        cocok_hd = _re_kode.search(
+            r"<<-?\s*(['\"]?)([A-Za-z0-9_][A-Za-z0-9_.\-]*)\1", baris)
+        if cocok_hd and "<<<" not in baris:
+            perintah = baris[:cocok_hd.start()].strip().split()
+            kepala_hd = (perintah[0].rsplit("/", 1)[-1]
+                         if perintah else "")
+            if kepala_hd not in ("python", "python3", "bash", "sh",
+                                 "node", "ruby", "perl"):
+                delim_data = cocok_hd.group(2)
+        segmen_simpan = []
+        for seg_teks, op in _pecah_shell(baris):
+            s = _segmen_bersih(seg_teks)
+            if not s:
+                continue
+            ada_substitusi = "$(" in s or "`" in s
+            kepala = s.split(None, 1)[0].rsplit("/", 1)[-1] \
+                .strip("'\"") if s.split() else ""
+            if not ada_substitusi and (
+                    kepala in ("echo", "printf", "true", ":", "false")
+                    or _re_kode.match(
+                        r"(?:print|puts|console\.log)\s*\(", s)
+                    or _re_kode.fullmatch(
+                        r"(?:[A-Za-z_]\w*\+?=(?:'[^']*'|\"[^\"]*\""
+                        r"|[^\s'\"]*)\s*)+", s)
+                    or _re_kode.match(r"[A-Za-z_]\w*\+?=\(", s)
+                    or _re_kode.match(
+                        r"(?:local|declare|typeset|export|readonly)\b",
+                        s)):
+                continue
+            segmen_simpan.append(seg_teks.strip())
+        if segmen_simpan:
+            hasil.append("; ".join(segmen_simpan))
+    return "\n".join(hasil)
+
+
+def _invokasi_publish(run: str) -> bool:
+    """True bila run: benar-benar menjalankan skrip publish dan
+    kegagalannya menggagalkan langkah (issue #3010): bentuk echo,
+    komentar, dan `|| true` bukan invokasi. Dinilai dari bukti
+    _run_nyata, jadi penelan kegagalan tetangga ikut tertutup."""
+    import re as _re_pub
+    nyata = _run_nyata({"jobs": {"j": {"steps": [{"run": run}]}}})
+    return bool(_re_pub.search(
+        r"(?:^|[;&|]\s*)(?:(?:bash|sh|dash)\s+(?:-\S+\s+)*)?"
+        r"(?:\./)?scripts/publish-audit-rilis\.sh\b",
+        nyata, _re_pub.M))
+
+
 def _run_nyata(data: dict) -> str:
     """Isi langkah run: yang benar-benar dieksekusi DAN kegagalannya
     menggagalkan langkah (issue #2328, diperluas #2523 dan #2602):
@@ -1990,6 +2089,39 @@ def _uji_gerbang_workflow() -> list:
             ("github.event_name == 'workflow_run'", False),
             ("env.X == 'true'", False), (None, False)):
         harap(f"mati {kondisi!r}", _kondisi_mati(kondisi), mati)
+    # Substring gerbang di komentar/echo/penugasan bukan kode
+    # (issue #3010): matriks _shell_kode + invokasi publish.
+    needle = 'select(.author_association == "OWNER")'
+    for nama, teks, hidup in (
+            ("komentar penuh", "# " + needle, False),
+            ("komentar ekor", "true # " + needle, False),
+            ("echo", "echo '" + needle + "'", False),
+            ("printf", "printf '%s' '" + needle + "'", False),
+            ("penugasan string", "X='" + needle + "'", False),
+            ("export string", "export X='" + needle + "'", False),
+            ("heredoc data", "cat <<'EOF'\n" + needle + "\nEOF", False),
+            ("jq substitusi",
+             "PERLU=$(printf '%s' \"$D\" | jq -r '" + needle + "')",
+             True),
+            ("jq kondisi", "if ! jq -r '" + needle + "' x; then exit 1; fi",
+             True),
+            ("pagar dalam kutip", "jq -r 'test(\"#\") | " + needle + "'",
+             True)):
+        harap("shell_kode " + nama, needle in _shell_kode(teks), hidup)
+    harap("shell_kode panjang variabel",
+          "${#GH_SHA}" in _shell_kode('[ "${#GH_SHA}" -eq 40 ]'), True)
+    for nama, run, hidup in (
+            ("bash polos", "bash scripts/publish-audit-rilis.sh", True),
+            ("bash -e", "bash -e scripts/publish-audit-rilis.sh", True),
+            ("langsung", "./scripts/publish-audit-rilis.sh", True),
+            ("echo", "echo publish-audit-rilis.sh", False),
+            ("komentar", "# bash scripts/publish-audit-rilis.sh", False),
+            ("|| true",
+             "bash scripts/publish-audit-rilis.sh || true", False),
+            ("|| echo",
+             "bash scripts/publish-audit-rilis.sh || echo gagal", False),
+            ("penugasan", "X=scripts/publish-audit-rilis.sh", False)):
+        harap("publish " + nama, _invokasi_publish(run), hidup)
     return gagal
 
 
@@ -2104,8 +2236,12 @@ def admin_consistency() -> Result:
         # exit 1; fi` (kegagalannya ditangani eksplisit), jadi yang
         # dinilai kehadiran kode hidupnya, bukan bukti kegagalan
         # _run_nyata yang memang membuang kondisi (issue #2602).
+        # Kode saja (issue #3010): substring yang dipindah ke
+        # komentar/echo/penugasan string tak lagi terhitung —
+        # filter penulis yang diganti select(true) + substring
+        # aslinya di komentar dulu lolos gerbang ini.
         audit_run = "\n".join(
-            _shell_hidup(str(s.get("run", "")))
+            _shell_kode(_shell_hidup(str(s.get("run", ""))))
             for s in _langkah_hidup(audit_data))
         if 'test("^\\\\[audit\\\\]")' not in audit_run or \
                 'test("^audit\\\\s+putaran\\\\b")' not in audit_run:
@@ -2454,27 +2590,69 @@ def admin_consistency() -> Result:
                 "kegagalan publish tersamar success (issue #2523)")
         problems += _masalah_gerbang_publish(
             job_publish, _pemicu_nama(build_data))
-        langkah_publish = [
-            s for s in _langkah_hidup(build_data)
-            if "publish-audit-rilis.sh" in _shell_hidup(str(s.get("run", "")))]
-        if not langkah_publish:
+        # Invokasi nyata (issue #3010): substring di echo/komentar
+        # atau `bash ... || true` bukan langkah publish — yang
+        # pertama publish-nya hilang total, yang kedua kegagalannya
+        # tertelan dan job hijau tanpa rilis.
+        env_publish = None
+        for job_pub in (build_data.get("jobs") or {}).values():
+            if not isinstance(job_pub, dict) \
+                    or _kondisi_mati(job_pub.get("if")) \
+                    or _coe_menetralkan(job_pub.get("continue-on-error")):
+                continue
+            for langkah_pub in job_pub.get("steps") or []:
+                if not isinstance(langkah_pub, dict) \
+                        or _kondisi_mati(langkah_pub.get("if")) \
+                        or _coe_menetralkan(
+                            langkah_pub.get("continue-on-error")):
+                    continue
+                if _invokasi_publish(str(langkah_pub.get("run", ""))):
+                    env_publish = {
+                        **(build_data.get("env") or {}),
+                        **(job_pub.get("env") or {}),
+                        **(langkah_pub.get("env") or {})}
+                    break
+            if env_publish is not None:
+                break
+        if env_publish is None:
             problems.append("build.yml: langkah publish-audit-rilis.sh hilang")
         else:
-            env_publish = langkah_publish[0].get("env") or {}
-            for kunci in ("GH_TOKEN", "GH_EVENT_BEFORE",
-                          "GH_REPOSITORY", "GH_RUN_NUMBER",
-                          "GH_SHA"):
+            # Nilai env dinilai, bukan hanya keberadaan kuncinya
+            # (issue #3010): GH_SHA: refs/heads/main dulu lolos dan
+            # baru ditolak skrip publish sesudah APK dibangun.
+            # Spasi di dalam ekspresi dinormalisasi; token boleh
+            # dari secrets.GITHUB_TOKEN maupun github.token.
+            import re as _re_env
+            nilai_wajib = {
+                "GH_TOKEN": ("${{secrets.GITHUB_TOKEN}}",
+                             "${{github.token}}"),
+                "GH_EVENT_BEFORE": ("${{github.event.before}}",),
+                "GH_REPOSITORY": ("${{github.repository}}",),
+                "GH_RUN_NUMBER": ("${{github.run_number}}",),
+                "GH_SHA": ("${{github.sha}}",),
+            }
+            for kunci, boleh in nilai_wajib.items():
+                nilai = _re_env.sub(
+                    r"\s+", "", str(env_publish.get(kunci, "")))
                 if kunci not in env_publish:
                     problems.append(
                         f"build.yml: env {kunci} hilang dari langkah publish")
+                elif nilai not in boleh:
+                    problems.append(
+                        f"build.yml: env {kunci} langkah publish bernilai "
+                        f"salah ({env_publish.get(kunci)!r}) — wajib "
+                        f"{' atau '.join(boleh)} (issue #3010)")
             # Tag rilis segar wajib terikat SHA run (issue #2944):
             # --target pada create + audit targetCommitish; tanpa
             # keduanya tag menunjuk default branch yang bergerak.
             skrip_publish = (ROOT / "scripts"
                              / "publish-audit-rilis.sh").read_text(
                                  encoding="utf-8")
-            if '--target "$GH_SHA"' not in skrip_publish or \
-                    "targetCommitish" not in skrip_publish:
+            # Kode saja (issue #3010): --target yang diganti main
+            # + substring aslinya di baris echo/komentar dulu lolos.
+            kode_publish = _shell_kode(skrip_publish)
+            if '--target "$GH_SHA"' not in kode_publish or \
+                    "targetCommitish" not in kode_publish:
                 problems.append(
                     "publish-audit-rilis.sh: ikatan tag ke GH_SHA "
                     "(--target/targetCommitish) hilang (issue #2944)")
@@ -2484,10 +2662,8 @@ def admin_consistency() -> Result:
             # disaring bentuknya sebelum dinilai, pra- maupun
             # pasca-terbit, agar JSON itu terbaca kosong dan
             # bukan divonis tag menunjuk commit lain (#2944).
-            # Dihitung dari baris kode, bukan komentar.
-            kode_publish = "\n".join(
-                baris for baris in skrip_publish.splitlines()
-                if not baris.lstrip().startswith("#"))
+            # Dihitung dari baris kode, bukan komentar/echo
+            # (kode_publish di atas, issue #3010).
             for pola_saring, minimum in (
                     ('saring_sha "$TARGET_SHA"', 1),
                     ('saring_sha "$TAG_SHA"', 4),
@@ -2520,10 +2696,14 @@ def admin_consistency() -> Result:
                 continue
             problems += _masalah_secret_workflow(rel_wf, data_wf)
         # Produsen VER_* berbentuk echo >> GITHUB_ENV, jadi yang
-        # dinilai run mentah (bukan _run_nyata yang membuang echo).
+        # dinilai run mentah (bukan _run_nyata yang membuang echo)
+        # — tetapi komentar tetap dibuang (issue #3010): produsen
+        # yang tinggal di komentar tak menghasilkan apa pun.
         run_build = "\n".join(
-            _shell_hidup(str(s.get("run", "")))
-            for s in _langkah_hidup(build_data))
+            _buang_komentar_shell(baris)
+            for s in _langkah_hidup(build_data)
+            for baris in _shell_hidup(
+                str(s.get("run", ""))).splitlines())
         # Daftar workflow run gerbang publish wajib dipaginasi
         # (issue #2494): per_page=100 tanpa page memotong suite
         # pendamping pada SHA ber-run >100.
