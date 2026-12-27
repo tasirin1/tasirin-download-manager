@@ -1850,6 +1850,40 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `driveConfirmFormBlocks - form palsu tak menghabiskan plafon (issue 3003)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (port-util-maraton9.py).
+        val good = "<form action=\"https://drive.usercontent.google.com/download\">" +
+            "<input name=\"id\" value=\"1\"></form>"
+        assertEquals(
+            "https://drive.usercontent.google.com/download",
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<!-- <form --> ".repeat(64) + good
+            ).first().first
+        )
+        assertEquals(
+            "https://drive.usercontent.google.com/download",
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<script>var x='<form action=\"https://evil/\">';</script>"
+                    .repeat(64) + good
+            ).first().first
+        )
+        assertEquals(
+            "https://drive.usercontent.google.com/download",
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<div title=\"<form action=x>\"></div>".repeat(64) + good
+            ).first().first
+        )
+        assertEquals(
+            emptyList<Pair<String, String>>(),
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<formx action=\"https://drive.usercontent.google.com/download\">" +
+                    "</formx>"
+            )
+        )
+    }
+
+    @Test
     fun `youtubeFallbackRaceCapMs - cap balapan dari sisa anggaran total`() {
         // #1634: sisa besar dibatasi anggaran balapan sendiri (20 dtk).
         assertEquals(20_000L, SocialMediaExtractor.youtubeFallbackRaceCapMs(0L))

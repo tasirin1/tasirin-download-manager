@@ -4542,50 +4542,103 @@ object SocialMediaExtractor {
     /** Blok form (action mentah, badan) dari HTML perantara Drive
      *  (issue #2941): pemindaian manual berurutan, bukan findAll
      *  regex blok yang kuadratik pada banyak "<form" tanpa
-     *  penutup. Plafon 64 PERCOBAAN form (termasuk yang gagal:
-     *  tanpa action, tag/badan kelewat besar) — bukan hanya
-     *  kecocokan — dan tiap percobaan berplafon tag 8.192 char +
-     *  jendela badan 16.384 char, jadi kerja total tetap walau
-     *  HTML 16 MB. Badan berhenti di "</form>" pertama dalam
-     *  jendela atau akhir dokumen dalam jendela, sama seperti
-     *  regex lama. Murni; ekspektasi + ukur ulang kuadratik
-     *  dibuktikan port Python 1:1. */
+     *  penutup. Plafon 64 form ber-action yang dinilai dan
+     *  4096 kemunculan form mentah (issue #3003: kemunculan
+     *  di komentar/script/atribut dan tag mirip-form tak
+     *  menghabiskan plafon), tiap tag disentuh sekali dan
+     *  jendela badan berplafon 16.384 char. Badan berhenti di
+     *  "</form>" pertama dalam jendela atau akhir dokumen
+     *  dalam jendela, sama seperti regex lama. Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
     internal fun driveConfirmFormBlocks(html: String): List<Pair<String, String>> {
+        // Pemindaian tag demi tag sadar komentar, teks mentah
+        // script/style/textarea/title, dan kutip atribut
+        // (issue #3003): kemunculan "<form" di dalam komentar,
+        // script, atau nilai atribut bukan form sungguhan dan
+        // tak boleh menghabiskan plafon 64 percobaan, dan tag
+        // mirip-form seperti <formx> bukan form. Plafon 64
+        // hanya menghitung form ber-action yang dinilai;
+        // kemunculan form mentah tetap diplafon 4096 dan tiap
+        // tag hanya disentuh sekali, jadi kerja total linear.
         val blocks = ArrayList<Pair<String, String>>()
         var pos = 0
         var examined = 0
-        while (examined < 64) {
-            val start = html.indexOf("<form", pos, ignoreCase = true)
-            if (start < 0) break
-            examined++
-            val tagWindowEnd = minOf(html.length, start + 8192)
-            val tagEndRel = html.substring(start, tagWindowEnd).indexOf('>')
-            if (tagEndRel < 0) {
-                pos = start + 5
+        var rawForms = 0
+        val n = html.length
+        while (pos < n && examined < 64 && rawForms < 4096) {
+            val lt = html.indexOf('<', pos)
+            if (lt < 0) break
+            if (html.startsWith("<!--", lt)) {
+                val end = html.indexOf("-->", lt + 4)
+                if (end < 0) break
+                pos = end + 3
                 continue
             }
-            val tagEnd = start + tagEndRel
-            val action = GD_FORM_TAG_RE.find(html.substring(start, tagEnd + 1))
-                ?.groupValues?.get(1)
+            var j = lt + 1
+            val closing = j < n && html[j] == '/'
+            if (closing) j++
+            val nameStart = j
+            while (j < n && (html[j].isLetterOrDigit() || html[j] == '-')) j++
+            val name = html.substring(nameStart, j).lowercase(Locale.ROOT)
+            // Akhir tag sadar kutip: '>' dan "<form" di dalam
+            // nilai atribut berkutip bukan penanda tag.
+            var k = j
+            var quote = '\u0000'
+            while (k < n) {
+                val c = html[k]
+                if (quote != '\u0000') {
+                    if (c == quote) quote = '\u0000'
+                } else if (c == '"' || c == '\'') {
+                    quote = c
+                } else if (c == '>') {
+                    break
+                }
+                k++
+            }
+            if (k >= n) break
+            val tagEnd = k
+            if (!closing && name in setOf(
+                    "script", "style", "textarea", "title"
+                )
+            ) {
+                val close = html.indexOf(
+                    "</$name", tagEnd + 1, ignoreCase = true
+                )
+                if (close < 0) break
+                pos = close
+                continue
+            }
+            if (closing || name != "form") {
+                pos = tagEnd + 1
+                continue
+            }
+            rawForms++
+            val action = if (tagEnd - lt <= 8192) {
+                GD_FORM_TAG_RE.find(html.substring(lt, tagEnd + 1))
+                    ?.groupValues?.get(1)
+            } else {
+                null
+            }
             if (action == null) {
-                pos = start + 5
+                pos = tagEnd + 1
                 continue
             }
+            examined++
             val bodyStart = tagEnd + 1
-            val windowEnd = minOf(html.length, bodyStart + 16384)
             val closeRel = html.substring(
-                bodyStart, minOf(html.length, windowEnd + 7)
+                bodyStart, minOf(n, bodyStart + 16384 + 7)
             ).indexOf("</form>", ignoreCase = true)
             when {
-                closeRel >= 0 && closeRel <= 16384 -> {
-                    blocks += action to html.substring(bodyStart, bodyStart + closeRel)
+                closeRel in 0..16384 -> {
+                    blocks += action to
+                        html.substring(bodyStart, bodyStart + closeRel)
                     pos = bodyStart + closeRel + 7
                 }
-                html.length - bodyStart <= 16384 -> {
+                n - bodyStart <= 16384 -> {
                     blocks += action to html.substring(bodyStart)
-                    pos = html.length
+                    pos = n
                 }
-                else -> pos = start + 5
+                else -> pos = tagEnd + 1
             }
         }
         return blocks
