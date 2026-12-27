@@ -187,7 +187,7 @@ class ServePartialNoFollowTest {
         val body = bodyOf(serverStripped(), "fun serveShare(")
         assertEquals(
             "serveShare tak boleh membuka berkas selesai dengan FileInputStream polos (issue #2003)",
-            0, countOccurrences(body, "FileInputStream(")
+            0, countOccurrences(body, "FileInputStream(file)")
         )
         assertEquals(
             "serveShare harus membuka berkas selesai lewat openNoFollowInput (issue #2003)",

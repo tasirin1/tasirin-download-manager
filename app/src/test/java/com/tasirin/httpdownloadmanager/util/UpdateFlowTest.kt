@@ -274,8 +274,8 @@ class UpdateFlowTest {
             "src/main/java/com/tasirin/httpdownloadmanager/" +
                 "SettingsActivity.kt"
         )!!.readText()
-        assertTrue(settings.contains("registerExternalDialog(this, dialog)"))
-        assertTrue(settings.contains("isDialogShowingOn(this)"))
+        assertTrue(settings.contains("registerExternalDialog(this@SettingsActivity, dialog)"))
+        assertTrue(settings.contains("isDialogShowingOn(this@SettingsActivity)"))
         // Pemilih volume + diagnostik mengantre saat kalah slot.
         assertTrue(
             settings.split("pendingDialogRetries.add").size - 1 >= 6

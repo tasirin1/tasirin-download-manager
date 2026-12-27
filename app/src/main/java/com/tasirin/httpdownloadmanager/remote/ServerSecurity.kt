@@ -1168,6 +1168,13 @@ object ServerSecurity {
             }
             var e = v
             while (e < inner.length && inner[e] !in " \t,;]}&|#") e++
+            // Kutip penutup konteks berkutip ("access_token: x")
+            // bukan bagian nilai: pertahankan, jangan ditelan.
+            if (e > v && i > 0 && inner[i - 1] in "\"'\" &&
+                inner[e - 1] == inner[i - 1]
+            ) {
+                e--
+            }
             val value = inner.substring(v, e)
             if (isSecretNameForLog(name) && value.isNotEmpty() &&
                 value != "<redacted>"

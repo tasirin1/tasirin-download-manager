@@ -303,12 +303,12 @@ class GalleryFolderDedupTest {
 
     @Test
     fun `getExtraFolders - baca lewat cleanFolderList`() {
-        assertTrue("getExtraFolders harus membersihkan duplikat warisan", getterBody("fun getExtraFolders(").contains("cleanFolderList"))
+        assertTrue("getExtraFolders harus membersihkan duplikat warisan", getterBody("fun getExtraFolders(").contains("cachedCleanFolderList"))
     }
 
     @Test
     fun `getGalleryFolders - baca lewat cleanFolderList`() {
-        assertTrue("getGalleryFolders harus membersihkan duplikat warisan", getterBody("fun getGalleryFolders(").contains("cleanFolderList"))
+        assertTrue("getGalleryFolders harus membersihkan duplikat warisan", getterBody("fun getGalleryFolders(").contains("cachedCleanFolderList"))
     }
 
     @Test
