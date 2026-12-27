@@ -32,6 +32,7 @@ import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.TlsCompat
 import com.tasirin.httpdownloadmanager.util.PinnedSniSocketFactory
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
+import com.tasirin.httpdownloadmanager.util.adaptiveTempBase
 import com.tasirin.httpdownloadmanager.util.adaptiveTempsDisposable
 import com.tasirin.httpdownloadmanager.util.decodePercentEncoded
 import kotlinx.coroutines.CancellationException
@@ -4916,8 +4917,9 @@ class DownloadEngine(appContext: Context) {
         val baseName = buangSufiksEkstensi(outName, ".mp4", ".webm").ifBlank { outName }
         // Temp unik per item lewat potongan id di DEPAN, karena baseName
         // tanpa ekstensi bertabrakan antar item dan pembeda di ekor bisa
-        // terpotong untuk nama sangat panjang (#171).
-        val tempBase = "~" + item.id.take(8) + baseName
+        // terpotong untuk nama sangat panjang (#171). Potongannya 16 hex
+        // (issue #3047): 8 hex lama bertabrakan antar-item berjudul sama.
+        val tempBase = adaptiveTempBase(item.id, baseName)
         // Temp video/audio TIDAK dihapus di awal (issue #1434): byte
         // attempt sebelumnya adalah bahan resume Range di
         // downloadAdaptiveFile. Keluaran mux tetap dibuang — hasil remux
