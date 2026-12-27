@@ -7548,7 +7548,24 @@ class DownloadEngine(appContext: Context) {
                 // tidak lenyap diam-diam tanpa jejak diagnosis.
                 App.logEvent("COOKIES: stored cookies undecryptable, dropped")
             }
-            val arr = JSONArray(plain)
+            // Blob terdekripsi tetapi JSON-nya korup (issue #3044):
+            // decrypt tak gagal sehingga latch di atas tak menyala dan
+            // JSONArray melempar ke catch-all senyap — cookie hilang
+            // tanpa log/peringatan dan blob korup bertahan. Kegagalan
+            // parse diperlakukan sama seperti decrypt gagal: latch +
+            // log, lalu init menulis ulang jar sehat. Plaintext kosong
+            // non-enkripsi berarti memang tak ada cookie, bukan korup.
+            val arr = runCatching { JSONArray(plain) }.getOrNull()
+            if (arr == null) {
+                if (storedCookieBlobCorrupt(
+                        plain.isBlank(), Crypto.isEncrypted(raw), parseOk = false
+                    ) && !cookieDecryptFailure
+                ) {
+                    cookieDecryptFailure = true
+                    App.logEvent("COOKIES: stored cookies corrupt, dropped")
+                }
+                return
+            }
             val now = System.currentTimeMillis()
             // Plafon muat blob (issue #2500): blob warisan/racun yang
             // membengkak tak dihidupkan utuh ke jar.
@@ -8519,6 +8536,19 @@ internal fun weakCredentialWarning(
     weakCookieStorage: Boolean,
     cookieDecryptFailure: Boolean
 ): Boolean = repositoryWeak || weakCookieStorage || cookieDecryptFailure
+
+/** Blob cookie tersimpan korup (issue #3044): parse JSON gagal
+ *  sesudah decrypt — plaintext bukan array sah (korupsi isi/format
+ *  asing hasil restore) — diperlakukan sama seperti decrypt gagal.
+ *  Plaintext kosong non-enkripsi berarti memang tak ada cookie,
+ *  bukan korup. Murni agar bisa di-unit-test; ekspektasi
+ *  dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun storedCookieBlobCorrupt(
+    plainBlank: Boolean,
+    encrypted: Boolean,
+    parseOk: Boolean
+): Boolean = !parseOk && !(plainBlank && !encrypted)
 
 /** Waktu kedaluwarsa absolut cookie dalam milidetik (issue #2444):
  *  [knownExpAt] yang sudah tercatat saat cookie dipasang/dimuat selalu
