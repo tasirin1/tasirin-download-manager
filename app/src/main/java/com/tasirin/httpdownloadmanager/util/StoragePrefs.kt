@@ -430,32 +430,66 @@ object StoragePrefs {
      *  lolos tetap dipertahankan apa adanya agar OS
      *  menyelesaikan .. menembus symlink. */
     internal fun folderEntryTooBroad(entry: String): Boolean {
+        // Kedalaman segmen akar volume/user yang tak boleh
+        // di-pop ".." (issue #2982/#3041): penyeberangan batas
+        // lewat bentuk alias mount sama berbahayanya dengan
+        // bentuk /storage -- /data/media/0/Download/../../10
+        // mendarat di folder user lain, /mnt/media_rw/<uuid>/
+        // Download/../../Download keluar volume. Folder pertama
+        // di dalam akar (satu segmen sesudah kedalaman ini)
+        // boleh di-pop.
+        fun protectedDepth(resolved: List<String>): Int = when {
+            resolved.isEmpty() -> 0
+            resolved[0] == "storage" ->
+                if (resolved.size >= 2 &&
+                    resolved[1] in listOf("emulated", "self")
+                ) 3 else 2
+            resolved.take(2) == listOf("data", "media") ||
+                resolved.take(2) == listOf("data", "user") -> 3
+            resolved.take(2) == listOf("mnt", "media_rw") -> 3
+            resolved.take(2) == listOf("mnt", "sdcard") -> 2
+            resolved.size >= 3 &&
+                resolved.take(2) == listOf("mnt", "runtime") &&
+                resolved[2] in listOf("default", "read", "write") ->
+                if (resolved.size >= 4 && resolved[3] == "emulated") {
+                    5
+                } else {
+                    4
+                }
+            resolved.take(2) == listOf("mnt", "user") ->
+                if (resolved.size >= 4 && resolved[3] == "emulated") {
+                    5
+                } else {
+                    3
+                }
+            else -> 1
+        }
         val resolved = mutableListOf<String>()
         for (segment in entry.split('/')) {
             when (segment) {
                 "", "." -> Unit
                 ".." -> {
-                    // Issue #2982: ".." yang mem-pop segmen
-                    // volume/user (atau anak akar) menyeberangi
-                    // batas volume -- /storage/<uuid>/../Download
-                    // dan /storage/emulated/0/../10/Download
-                    // sebelumnya lolos sebagai folder biasa.
-                    // Folder pertama volume sekunder (indeks 2)
-                    // boleh di-pop; segmen user primer juga
-                    // indeks 2 tetapi di bawah emulated/self.
-                    if (resolved.isEmpty() || resolved.size <= 1 ||
-                        (resolved[0] == "storage" &&
-                            (resolved.size <= 2 ||
-                                (resolved.size <= 3 &&
-                                    resolved[1] in listOf("emulated", "self"))))
-                    ) return true
+                    if (resolved.size <= protectedDepth(resolved)) {
+                        return true
+                    }
                     resolved.removeAt(resolved.lastIndex)
                 }
                 else -> resolved.add(segment)
             }
         }
         return resolved.size <= 1 ||
-            resolved == listOf("storage", "emulated")
+            resolved == listOf("storage", "emulated") ||
+            resolved == listOf("data", "media") ||
+            resolved == listOf("mnt", "media_rw") ||
+            resolved == listOf("mnt", "sdcard") ||
+            (resolved.size == 3 &&
+                resolved.take(2) == listOf("mnt", "runtime")) ||
+            (resolved.size == 4 &&
+                resolved.take(2) == listOf("mnt", "runtime") &&
+                resolved[3] == "emulated") ||
+            (resolved.size == 4 &&
+                resolved.take(2) == listOf("mnt", "user") &&
+                resolved[3] == "emulated")
     }
 
     /** Gabung daftar baru dengan overflow warisan tersimpan

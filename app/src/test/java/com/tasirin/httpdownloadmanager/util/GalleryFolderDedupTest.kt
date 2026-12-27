@@ -115,6 +115,40 @@ class GalleryFolderDedupTest {
                 listOf("/storage/6EC3-C749/Movies/../Music")
             )
         )
+        // Issue #3041: penyeberangan batas lewat alias mount.
+        // Ekspektasi port-storage-maraton10.py.
+        assertEquals(
+            emptyList<String>(),
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/data/media/0/Download/../../10/Download",
+                    "/mnt/media_rw/6EC3-C749/Download/../../Download",
+                    "/mnt/runtime/write/6EC3-C749/../Download",
+                    "/mnt/runtime/write/emulated/0/../10/Download",
+                    "/mnt/user/0/emulated/0/../10/Download",
+                    "/mnt/sdcard/Download/../../etc",
+                    "/data/media",
+                    "/mnt/media_rw",
+                    "/mnt/runtime/write/emulated"
+                )
+            )
+        )
+        assertEquals(
+            listOf(
+                "/data/media/0/Download/../Movies",
+                "/mnt/media_rw/6EC3-C749/Movies/../Music",
+                "/mnt/runtime/write/emulated/0/Download/../Movies",
+                "/data/media/0"
+            ),
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/data/media/0/Download/../Movies",
+                    "/mnt/media_rw/6EC3-C749/Movies/../Music",
+                    "/mnt/runtime/write/emulated/0/Download/../Movies",
+                    "/data/media/0"
+                )
+            )
+        )
     }
 
     @Test
