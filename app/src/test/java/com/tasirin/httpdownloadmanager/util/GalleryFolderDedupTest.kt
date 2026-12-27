@@ -99,6 +99,22 @@ class GalleryFolderDedupTest {
         assertEquals(
             null, StoragePrefs.cleanTextFolder("/storage/emulated/0/..")
         )
+        // Issue #2982: .. yang menyeberangi batas volume/user.
+        assertEquals(
+            emptyList<String>(),
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/storage/6EC3-C749/../Download",
+                    "/storage/emulated/0/../10/Download"
+                )
+            )
+        )
+        assertEquals(
+            listOf("/storage/6EC3-C749/Movies/../Music"),
+            StoragePrefs.cleanFolderList(
+                listOf("/storage/6EC3-C749/Movies/../Music")
+            )
+        )
     }
 
     @Test

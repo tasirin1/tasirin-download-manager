@@ -407,7 +407,21 @@ object StoragePrefs {
         for (segment in entry.split('/')) {
             when (segment) {
                 "", "." -> Unit
-                ".." -> if (resolved.isNotEmpty()) {
+                ".." -> {
+                    // Issue #2982: ".." yang mem-pop segmen
+                    // volume/user (atau anak akar) menyeberangi
+                    // batas volume -- /storage/<uuid>/../Download
+                    // dan /storage/emulated/0/../10/Download
+                    // sebelumnya lolos sebagai folder biasa.
+                    // Folder pertama volume sekunder (indeks 2)
+                    // boleh di-pop; segmen user primer juga
+                    // indeks 2 tetapi di bawah emulated/self.
+                    if (resolved.isEmpty() || resolved.size <= 1 ||
+                        (resolved[0] == "storage" &&
+                            (resolved.size <= 2 ||
+                                (resolved.size <= 3 &&
+                                    resolved[1] in listOf("emulated", "self"))))
+                    ) return true
                     resolved.removeAt(resolved.lastIndex)
                 }
                 else -> resolved.add(segment)
