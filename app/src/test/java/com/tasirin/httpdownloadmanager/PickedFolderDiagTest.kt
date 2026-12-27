@@ -122,10 +122,12 @@ class PickedFolderDiagTest {
         val picked = functionBody(src, "private fun onExtraFolderPicked")
         for (body in listOf(chooser, picked)) {
             val hop = body.indexOf("withContext(Dispatchers.IO)")
-            val guard = body.indexOf("if (isFinishing || isDestroyed) return@launch")
+            // Bentuk blok (drain dulu, issue #3061) sama sahnya
+            // dengan bentuk satu baris: penjaga sesudah hop IO.
+            val guard = body.indexOf("if (isFinishing || isDestroyed)")
             assertTrue(hop >= 0 && guard > hop)
         }
-        val guardChooser = chooser.indexOf("if (isFinishing || isDestroyed) return@launch")
+        val guardChooser = chooser.indexOf("if (isFinishing || isDestroyed)")
         assertTrue(guardChooser < chooser.indexOf(".show()"))
     }
 

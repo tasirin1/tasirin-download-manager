@@ -335,9 +335,13 @@ class UpdateFlowTest {
         assertTrue(
             chooser.split("drainPendingDialogRetries").size - 1 >= 2
         )
+        // "savingSettings = true" juga muncul lebih awal di
+        // berkas: cari sesudah awal wireSave agar rentang tak
+        // terbalik.
+        val wireSaveStart = settings.indexOf("private fun wireSave()")
         val wireSave = settings.substring(
-            settings.indexOf("private fun wireSave()"),
-            settings.indexOf("savingSettings = true")
+            wireSaveStart,
+            settings.indexOf("savingSettings = true", wireSaveStart)
         )
         assertTrue(wireSave.contains("drainPendingDialogRetries"))
     }
