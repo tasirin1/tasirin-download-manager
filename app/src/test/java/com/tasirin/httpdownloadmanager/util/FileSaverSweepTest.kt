@@ -218,6 +218,11 @@ class FileSaverSweepTest {
         // bentuk sufiks FileNames.unique tetap terlindungi.
         assertTrue(isUniquifiedVariantOf("film (999).mp4", "film.mp4"))
         assertFalse(isUniquifiedVariantOf("film (2024).mp4", "film.mp4"))
+        // Issue #2980: bentuk bukan cetakan nanoTime tak menahan.
+        assertFalse(stagingBlocksFinalSweep("film.mp4 (0).part", "film.mp4", true))
+        assertFalse(stagingBlocksFinalSweep("film.mp4 (0001).part", "film.mp4", true))
+        assertFalse(stagingBlocksFinalSweep("film.mp4 (-1).part", "film.mp4", true))
+        assertFalse(stagingBlocksFinalSweep("film.mp4 (01234).part", "film.mp4", true))
         assertFalse(isUniquifiedVariantOf("film (backup).mp4", "film.mp4"))
         assertFalse(isUniquifiedVariantOf("film (0).mp4", "film.mp4"))
         assertTrue(isUniquifiedVariantOf("film (a1b2c3d4).mp4", "film.mp4"))
@@ -351,5 +356,10 @@ class FileSaverSweepTest {
             )
         )
         assertFalse(isUniquifiedVariantOf("film (2024).mp4", "film.mp4"))
+        // Issue #2980: bentuk bukan cetakan nanoTime tak menahan.
+        assertFalse(stagingBlocksFinalSweep("film.mp4 (0).part", "film.mp4", true))
+        assertFalse(stagingBlocksFinalSweep("film.mp4 (0001).part", "film.mp4", true))
+        assertFalse(stagingBlocksFinalSweep("film.mp4 (-1).part", "film.mp4", true))
+        assertFalse(stagingBlocksFinalSweep("film.mp4 (01234).part", "film.mp4", true))
     }
 }

@@ -6103,15 +6103,21 @@ internal fun isUniquifiedVariantOf(
         if (!suffix.startsWith(" (") || !suffix.endsWith(")")) return false
         val inner = suffix.substring(2, suffix.length - 1)
         if (inner.isEmpty()) return false
+        // Issue #2980: pengecualian nano pendek hanya bentuk
+        // yang benar-benar dicetak System.nanoTime 4-9 digit
+        // tanpa nol depan -- bukan semua angka (0, 0001, -1).
+        fun shortNano(digits: String): Boolean =
+            allowShortNanoSuffix && digits.length in 4..9 &&
+                !digits.startsWith("0")
         if (inner.all { it.isDigit() }) {
-            return allowShortNanoSuffix ||
+            return shortNano(inner) ||
                 (inner.length <= 3 &&
                     inner.toInt() in 1..999) || inner.length >= 10
         }
         if (inner.startsWith("-") &&
             inner.drop(1).all { it.isDigit() }
         ) {
-            return allowShortNanoSuffix || inner.length >= 11
+            return shortNano(inner.drop(1)) || inner.length >= 11
         }
         if (inner.length == 8 &&
             inner.all { it in '0'..'9' || it in 'a'..'f' }
