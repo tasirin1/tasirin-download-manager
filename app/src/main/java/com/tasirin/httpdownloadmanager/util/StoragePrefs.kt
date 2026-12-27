@@ -1582,7 +1582,12 @@ object StoragePrefs {
         val colon = body.indexOf(':')
         if (colon > 0) {
             val len = body.substring(0, colon).toIntOrNull()
-            if (len != null && colon + 1 + len < body.length &&
+            // Panjang induk korup dinilai tanpa penjumlahan yang
+            // bisa meluber (issue #3064): len raksasa/negatif dari
+            // entri rusak dulu membuat indeks negatif dan
+            // melempar, menggagalkan semua operasi klaim final.
+            if (len != null && len >= 0 &&
+                len < body.length - colon - 1 &&
                 body[colon + 1 + len] == '|'
             ) {
                 val parent = body.substring(colon + 1, colon + 1 + len)

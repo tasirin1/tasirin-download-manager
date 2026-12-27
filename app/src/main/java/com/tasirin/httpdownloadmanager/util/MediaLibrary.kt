@@ -2214,9 +2214,16 @@ object MediaLibrary {
     }
 
     /** Hapus thumbnail disk yang sudah lama tak terpakai (> 7 hari). Dipanggil
-     *  saat aplikasi mulai; server remote punya pembersih serupa saat start. */
+     *  saat aplikasi mulai; server remote punya pembersih serupa saat start.
+     *  Kegagalan enumerasi/eksepsi luar dilempar sesudah kursor
+     *  dan streak tersimpan (issue #3067): menelannya membuat
+     *  App mencap bersih-bersih selesai 7 hari padahal kontraknya
+     *  mengulang pada start berikutnya, dan StorageCleanup tak
+     *  pernah melihat kegagalan untuk backoff-nya. */
     fun cleanupOldThumbs(context: Context, maxAgeMs: Long = THUMB_MAX_AGE_MS): Long {
         var freed = 0L
+        var cleanupFailed = false
+        var cleanupError: Throwable? = null
         runCatching {
             val dir = File(context.cacheDir, "thumbs")
             if (!dir.isDirectory) return freed
@@ -2390,6 +2397,14 @@ object MediaLibrary {
                     )
                 }
             )
+            cleanupFailed = firstFailed || wrapFailed
+        }.onFailure {
+            cleanupFailed = true
+            cleanupError = it
+        }
+        if (cleanupFailed) {
+            throw cleanupError
+                ?: IllegalStateException("thumb cleanup failed")
         }
         return freed
     }

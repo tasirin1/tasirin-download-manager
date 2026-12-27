@@ -36,6 +36,24 @@ class FinalClaimAnchorTest {
     }
 
     @Test
+    fun `panjang induk korup tidak melempar (issue 3064)`() {
+        // Overflow Int dan panjang negatif dari entri rusak
+        // jatuh ke bentuk tanpa jangkar, bukan indeks negatif.
+        assertEquals(
+            "u:2147483647:x|y",
+            StoragePrefs.finalClaimPathOf("u:2147483647:x|y|123")
+        )
+        assertNull(
+            StoragePrefs.finalClaimParentCanonOf("u:2147483647:x|y|123")
+        )
+        assertEquals(
+            "u:-5:x|y",
+            StoragePrefs.finalClaimPathOf("u:-5:x|y|123")
+        )
+        assertNull(StoragePrefs.finalClaimParentCanonOf("u:-5:x|y|123"))
+    }
+
+    @Test
     fun `entri warisan tanpa jangkar terurai path saja`() {
         assertEquals("/a/f|b.mp4", StoragePrefs.finalClaimPathOf("/a/f|b.mp4|99"))
         assertNull(StoragePrefs.finalClaimParentCanonOf("/a/f|b.mp4|99"))

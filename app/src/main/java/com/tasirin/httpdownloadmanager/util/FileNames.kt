@@ -258,6 +258,32 @@ object FileNames {
                 .trimEnd('.', ' ')
             if (clean.isEmpty()) clean = "download"
         }
+        // Truncasi di atas bisa menyisakan komponen pertama
+        // persis nama reserved Windows (issue #3065): basis
+        // awal CONX bukan reserved, tetapi potongan 200 char
+        // dari CONX. diikuti ekor panjang menjadi CON.<ekor>.
+        // Cek ulang sesudah semua truncasi, sejajar capNameBytes;
+        // awalan '_' dibayar dengan memangkas ekor satu titik
+        // kode agar plafon char/byte tetap dihormati.
+        val first = clean.substringBefore('.').trimEnd('.', ' ')
+            .uppercase(Locale.ROOT)
+        if (first in RESERVED_NAMES) {
+            clean = "_$clean"
+            while (clean.length > 200 ||
+                clean.toByteArray(Charsets.UTF_8).size > 240
+            ) {
+                val drop = if (clean.length >= 2 &&
+                    clean[clean.length - 2].isHighSurrogate() &&
+                    clean[clean.length - 1].isLowSurrogate()
+                ) {
+                    2
+                } else {
+                    1
+                }
+                clean = clean.dropLast(drop).trimEnd('.', ' ')
+            }
+            if (clean.isEmpty()) clean = "download"
+        }
         return clean
     }
 

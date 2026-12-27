@@ -1148,6 +1148,31 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `kegagalan cleanupOldThumbs dilempar agar cap 7 hari tak ditulis (issue 3067)`() {
+        // Wiring: kegagalan enumerasi dicatat sesudah kursor
+        // tersimpan lalu dilempar keluar runCatching, dan App
+        // hanya mencap selesai bila panggilan itu sukses.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt"
+        val found = SourceLocator.findSource(rel)
+        assertTrue("MediaLibrary.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val cursorAt = src.indexOf("setThumbCleanupCursor(")
+        val failedAt = src.indexOf("cleanupFailed = firstFailed || wrapFailed")
+        val throwAt = src.indexOf("throw cleanupError")
+        assertTrue(cursorAt >= 0 && failedAt > cursorAt && throwAt > failedAt)
+        val appRel = "src/main/java/com/tasirin/httpdownloadmanager/App.kt"
+        val appFound = SourceLocator.findSource(appRel)
+        assertTrue("App.kt tidak ditemukan", appFound != null)
+        val appSrc = appFound!!.readText()
+        assertTrue(
+            appSrc.contains(
+                "runCatching { MediaLibrary.cleanupOldThumbs(this) }.isSuccess"
+            )
+        )
+        assertTrue(appSrc.contains("if (ok) StoragePrefs.setThumbCleanupDone"))
+    }
+
+    @Test
     fun `isValidTreeUriString menolak folder_uri warisan rusak`() {
         // Issue #2437.
         assertTrue(

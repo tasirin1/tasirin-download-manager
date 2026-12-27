@@ -300,43 +300,120 @@ object SocialMediaExtractor {
      *  cocok. Semantik sama (skema + <=2000 + scontent +
      *  <=2000 + ekstensi gambar + ekor <=2000, tak menyeberang
      *  kutip), dibuktikan port Python 1:1 terhadap regex lama.
-     *  Murni. */
+     *  Pasangan terbaik (awal skema paling awal yang punya
+     *  scontent saksi) dipertahankan sebagai cache best/witness
+     *  (issue #3033): loop bersarang https x scontent per
+     *  ekstensi membakar +-312 operasi/char pada halaman jahat.
+     *  Saksi dipilih yang paling akhir agar kedaluwarsanya
+     *  membunuh best itu permanen; hitung ulang dua-pointer
+     *  hanya malas saat ekstensi berikutnya dan sesudahnya
+     *  selalu cocok-clear atau keadaan none yang stabil sampai
+     *  scontent baru. Awal skema yang scontent barunya sudah
+     *  melewati jendelanya mati permanen dan pointer kandidat
+     *  tak pernah mundur, jadi kerja total linear. Murni. */
     internal fun scanIgImageUrls(
         html: String,
         limit: Int = 2000
     ): List<String> {
         val out = ArrayList<String>()
-        val https = ArrayDeque<Int>()
-        val scontents = ArrayDeque<Int>()
+        val https = ArrayList<Int>()
+        var httpsHead = 0
+        var candHead = 0
+        val scontents = ArrayList<Int>()
+        var sHead = 0
+        var best = -1
+        var witness = -1
+        var known = true
+        fun schemeLen(h: Int): Int =
+            if (html.startsWith("https://", h)) 8 else 7
+        fun recompute() {
+            best = -1
+            witness = -1
+            known = true
+            var p = sHead
+            while (candHead < https.size) {
+                val h = https[candHead]
+                while (p < scontents.size && scontents[p] <= h) p++
+                if (p >= scontents.size) return
+                val hi = h + schemeLen(h) + 2000
+                if (scontents[p] > hi) {
+                    candHead++
+                    continue
+                }
+                var q = p
+                while (q + 1 < scontents.size &&
+                    scontents[q + 1] <= hi
+                ) {
+                    q++
+                }
+                best = h
+                witness = scontents[q]
+                return
+            }
+        }
         var i = 0
         val n = html.length
         while (i < n && out.size < limit) {
-            while (https.isNotEmpty() && i - https.first() > 4016) {
-                https.removeFirst()
-            }
-            while (scontents.isNotEmpty() &&
-                i - scontents.first() > 2008
+            while (httpsHead < https.size &&
+                i - https[httpsHead] > 4016
             ) {
-                scontents.removeFirst()
+                httpsHead++
+            }
+            if (candHead < httpsHead) candHead = httpsHead
+            while (sHead < scontents.size &&
+                i - scontents[sHead] > 2008
+            ) {
+                sHead++
+            }
+            if (best >= 0 && (i - best > 4016 || i - witness > 2008)) {
+                best = -1
+                witness = -1
+                known = false
             }
             val c = html[i]
             when {
                 c == '"' -> {
                     https.clear()
                     scontents.clear()
+                    httpsHead = 0
+                    candHead = 0
+                    sHead = 0
+                    best = -1
+                    witness = -1
+                    known = true
                     i++
                 }
                 c == 'h' && (html.startsWith("https://", i) ||
                     html.startsWith("http://", i)) -> {
-                    https.addLast(i)
+                    https.add(i)
                     i++
                 }
-                c == 's' && https.isNotEmpty() &&
+                c == 's' && httpsHead < https.size &&
                     html.startsWith("scontent", i) -> {
-                    scontents.addLast(i)
+                    scontents.add(i)
+                    if (best >= 0) {
+                        if (i <= best + schemeLen(best) + 2000) {
+                            witness = i
+                        }
+                    } else if (known) {
+                        // Keadaan none sebelumnya: hanya scontent
+                        // baru ini yang bisa menciptakan best,
+                        // dan awal skema yang jendelanya sudah
+                        // dilewatinya mati untuk scontent berikut.
+                        while (candHead < https.size) {
+                            val h = https[candHead]
+                            if (h >= i) break
+                            if (i <= h + schemeLen(h) + 2000) {
+                                best = h
+                                witness = i
+                                break
+                            }
+                            candHead++
+                        }
+                    }
                     i++
                 }
-                c == '.' && scontents.isNotEmpty() -> {
+                c == '.' && sHead < scontents.size -> {
                     val extLen = when {
                         html.startsWith(".jpg", i) -> 4
                         html.startsWith(".jpeg", i) -> 5
@@ -344,26 +421,20 @@ object SocialMediaExtractor {
                         html.startsWith(".webp", i) -> 5
                         else -> 0
                     }
-                    var best = -1
-                    if (extLen > 0) {
-                        for (h in https) {
-                            val schemeLen =
-                                if (html.startsWith("https://", h)) 8 else 7
-                            val lo = maxOf(h + 1, i - 2008)
-                            val hi = h + schemeLen + 2000
-                            if (scontents.any { it in lo..hi }) {
-                                best = h
-                                break
-                            }
-                        }
-                    }
-                    if (best >= 0) {
+                    if (extLen > 0 && !known) recompute()
+                    if (extLen > 0 && best >= 0) {
                         var end = i + extLen
                         val cap = minOf(n, end + 2000)
                         while (end < cap && html[end] != '"') end++
                         out += html.substring(best, end)
                         https.clear()
                         scontents.clear()
+                        httpsHead = 0
+                        candHead = 0
+                        sHead = 0
+                        best = -1
+                        witness = -1
+                        known = true
                         i = end
                     } else {
                         i++
@@ -373,6 +444,150 @@ object SocialMediaExtractor {
             }
         }
         return out
+    }
+
+    // Spasi dan pemutus baris persis kelas regex Java yang
+    // digantikan scanner judul di bawah (issue #3066).
+    private fun isTitleSpace(c: Char): Boolean =
+        c == ' ' || c == '\t' || c == '\n' || c == '\u000B' ||
+            c == '\u000C' || c == '\r'
+
+    private fun isTitleNewline(c: Char): Boolean =
+        c == '\n' || c == '\r' || c == '\u0085' ||
+            c == '\u2028' || c == '\u2029'
+
+    /** Judul setVideoTitle(...) satu lintasan linear (issue
+     *  #3066): regex malas lama memindai sampai 2048 char dari
+     *  tiap kemunculan awal yang gagal, dan kemunculan itu bisa
+     *  rapat pada halaman jahat tanpa judul sah. Antrean awal
+     *  tangkapan yang masih mungkin cocok dinilai terhadap
+     *  penutup kutip+kurung pertama yang menjangkaunya; awal
+     *  yang dilewati pemutus baris atau jendela 2048 gugur
+     *  permanen. Semantik regex lama dipertahankan persis
+     *  (awal paling awal menang, tangkapan terpendek untuk
+     *  awal itu, apostrof di dalam judul utuh), dibuktikan
+     *  port Python 1:1 acak terhadap regex lama. Murni. */
+    internal fun extractSetVideoTitle(html: String): String? {
+        val pending = ArrayDeque<Int>()
+        var i = 0
+        val n = html.length
+        while (i < n) {
+            while (pending.isNotEmpty() &&
+                pending.first() < i - 2048
+            ) {
+                pending.removeFirst()
+            }
+            val c = html[i]
+            when {
+                isTitleNewline(c) -> {
+                    // Hanya tangkapan yang sudah mulai sebelum
+                    // pemutus ini yang gugur; pemutus di spasi
+                    // prefix belum masuk tangkapan.
+                    while (pending.isNotEmpty() &&
+                        pending.first() <= i
+                    ) {
+                        pending.removeFirst()
+                    }
+                    i++
+                }
+                html.startsWith("setVideoTitle", i) -> {
+                    var j = i + 13
+                    var k = 0
+                    while (j < n && k < 64 && isTitleSpace(html[j])) {
+                        j++
+                        k++
+                    }
+                    if (j < n && html[j] == '(') {
+                        j++
+                        k = 0
+                        while (j < n && k < 64 &&
+                            isTitleSpace(html[j])
+                        ) {
+                            j++
+                            k++
+                        }
+                        if (j < n &&
+                            (html[j] == '\'' || html[j] == '"')
+                        ) {
+                            pending.addLast(j + 1)
+                        }
+                    }
+                    i++
+                }
+                c == '\'' || c == '"' -> {
+                    var j = i + 1
+                    var k = 0
+                    while (j < n && k < 64 && isTitleSpace(html[j])) {
+                        j++
+                        k++
+                    }
+                    if (j < n && html[j] == ')') {
+                        while (pending.isNotEmpty() &&
+                            i - pending.first() > 2048
+                        ) {
+                            pending.removeFirst()
+                        }
+                        if (pending.isNotEmpty() &&
+                            pending.first() <= i - 1
+                        ) {
+                            return html.substring(pending.first(), i)
+                        }
+                    }
+                    i++
+                }
+                else -> i++
+            }
+        }
+        return null
+    }
+
+    /** Judul tag title satu lintasan linear (issue #3066),
+     *  pola antrean awal yang sama dengan extractSetVideoTitle:
+     *  penutup pertama yang menjangkau awal paling awal yang
+     *  masih sah adalah tangkapan regex malas lama, termasuk
+     *  tag kosong yang tangkapannya menyeberangi penutupnya
+     *  sendiri ke penutup berikutnya. Murni. */
+    internal fun extractTitleTag(html: String): String? {
+        val pending = ArrayDeque<Int>()
+        var i = 0
+        val n = html.length
+        while (i < n) {
+            while (pending.isNotEmpty() &&
+                pending.first() < i - 2048
+            ) {
+                pending.removeFirst()
+            }
+            val c = html[i]
+            when {
+                isTitleNewline(c) -> {
+                    while (pending.isNotEmpty() &&
+                        pending.first() <= i
+                    ) {
+                        pending.removeFirst()
+                    }
+                    i++
+                }
+                html.startsWith("</title>", i) -> {
+                    while (pending.isNotEmpty() &&
+                        i - pending.first() > 2048
+                    ) {
+                        pending.removeFirst()
+                    }
+                    if (pending.isNotEmpty() &&
+                        pending.first() <= i - 1
+                    ) {
+                        return html.substring(pending.first(), i)
+                    }
+                    i++
+                }
+                html.startsWith("<title>", i) -> {
+                    pending.addLast(i + 7)
+                    i++
+                }
+                else -> i++
+            }
+        }
+        return null
     }
 
     /** Ambil objek JSON `ytInitialPlayerResponse` dengan pencocokan kurung
@@ -455,10 +670,8 @@ object SocialMediaExtractor {
     // tag/URL nyata (URL hasil memang diplafon 2000 di jalur FB).
     private val HP_URL_HIGH_RE = Regex("""setVideoUrlHigh\s{0,64}\(\s{0,64}['"](https?://[^'"]{1,2048})['"]""")
     private val HP_URL_LOW_RE = Regex("""setVideoUrlLow\s{0,64}\(\s{0,64}['"](https?://[^'"]{1,2048})['"]""")
-    private val HP_TITLE_RE = Regex("""setVideoTitle\s{0,64}\(\s{0,64}['"](.{1,2048}?)['"]\s{0,64}\)""")
     private val HP_OG_VIDEO_RE = Regex("""<meta[^><]{1,1024}property\s{0,64}=\s{0,64}["']og:video["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
     private val HP_OG_TITLE_RE = Regex("""<meta[^><]{1,1024}property\s{0,64}=\s{0,64}["']og:title["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](.{1,2048}?)["']""")
-    private val HP_TITLE_TAG_RE = Regex("""<title>(.{1,2048}?)</title>""")
     private val PH_MEDIA_VIDEO_URL_RE = Regex("\"videoUrl\"\\s{0,64}:\\s{0,64}\"(https?:[^\"]{1,2048})\"")
     private val PH_MEDIA_QUALITY_RE = Regex("\"quality\"\\s{0,64}:\\s{0,64}\"?(\\d{1,10})")
     private val PH_FLASHVARS_Q_RE = Regex("\"quality_(\\d{1,10})p\"\\s{0,64}:\\s{0,64}\"(https?:[^\"]{1,2048})\"")
@@ -3843,9 +4056,9 @@ object SocialMediaExtractor {
 
     /** Parser bersama player html5player (XVideos & XNXX). */
     private fun parseHtml5PlayerPage(html: String, namePrefix: String, defaultTitle: String, titleSuffix: String): List<Result> {
-        var title = HP_TITLE_RE.find(html)?.groupValues?.get(1)
+        var title = extractSetVideoTitle(html)
             ?: HP_OG_TITLE_RE.find(html)?.groupValues?.get(1)
-            ?: HP_TITLE_TAG_RE.find(html)?.groupValues?.get(1)?.substringBefore(titleSuffix)
+            ?: extractTitleTag(html)?.substringBefore(titleSuffix)
             ?: defaultTitle
         title = FileNames.take(unescapePlayer(title.trim()), 120)
         if (title.isBlank()) title = defaultTitle
@@ -3941,7 +4154,7 @@ object SocialMediaExtractor {
         cookieDomains: Map<String, String> = emptyMap()
     ): List<Result> {
         var title = HP_OG_TITLE_RE.find(html)?.groupValues?.get(1)
-            ?: HP_TITLE_TAG_RE.find(html)?.groupValues?.get(1)?.substringBefore(" - Pornhub")
+            ?: extractTitleTag(html)?.substringBefore(" - Pornhub")
             ?: "Pornhub_video"
         title = FileNames.take(unescapePlayer(title.trim()), 120)
         if (title.isBlank()) title = "Pornhub_video"
@@ -4099,7 +4312,7 @@ object SocialMediaExtractor {
             // dan penanda episodenya hilang — nama berkas antar-episode
             // satu seri bisa bertabrakan. Parser saudara (Pornhub,
             // XVideos, XNXX) semuanya memakai akhiran situs spesifik.
-            ?: HP_TITLE_TAG_RE.find(html)?.groupValues?.get(1)?.substringBefore(" - Hentai Haven")
+            ?: extractTitleTag(html)?.substringBefore(" - Hentai Haven")
             ?: "HentaiHaven_video"
         title = FileNames.take(unescapePlayer(title.trim()), 120)
         if (title.isBlank()) title = "HentaiHaven_video"

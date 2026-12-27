@@ -1484,6 +1484,24 @@ class SocialMediaExtractorTest {
             emptyList<String>(),
             SocialMediaExtractor.scanIgImageUrls("https://".repeat(20000))
         )
+        // Pola jahat issue #3033: scontent di luar jangkauan
+        // semua awal https dan ekstensi rapat tak pernah cocok;
+        // cache best/witness membuat kerja per char konstan
+        // kecil (port Python: 125 operasi lawan 1.999.500 lama).
+        assertEquals(
+            emptyList<String>(),
+            SocialMediaExtractor.scanIgImageUrls(
+                "https://".repeat(125) + "a".repeat(2008) +
+                    "scontent".repeat(124) + ".jpg".repeat(600)
+            )
+        )
+        // Awal skema paling awal yang punya saksi tetap menang.
+        assertEquals(
+            listOf("https://x/ https://scontent.cdn/y.jpg"),
+            SocialMediaExtractor.scanIgImageUrls(
+                "\"https://x/ https://scontent.cdn/y.jpg\""
+            )
+        )
         // Kemunculan player response tak sah pertama dilewati,
         // kurung di dalam string dihormati, marker berulang
         // tanpa penutup berhenti linear dengan null.
@@ -1499,6 +1517,32 @@ class SocialMediaExtractorTest {
             null,
             SocialMediaExtractor.extractBalancedPlayerResponse(
                 "ytInitialPlayerResponse = {".repeat(5000)
+            )
+        )
+        // Scanner judul linear (issue #3066): pola awal rapat
+        // tanpa penutup sah berhenti linear dengan null, dan
+        // semantik regex lama dipertahankan (apostrof utuh,
+        // tag kosong menyeberang ke penutup berikutnya).
+        assertEquals(
+            null,
+            SocialMediaExtractor.extractSetVideoTitle(
+                "setVideoTitle('".repeat(8000) + "a".repeat(3000)
+            )
+        )
+        assertEquals(
+            null,
+            SocialMediaExtractor.extractTitleTag("<title>".repeat(8000))
+        )
+        assertEquals(
+            "It's ok",
+            SocialMediaExtractor.extractSetVideoTitle(
+                "setVideoTitle('It's ok');"
+            )
+        )
+        assertEquals(
+            "</title><title>X",
+            SocialMediaExtractor.extractTitleTag(
+                "<title></title><title>X</title>"
             )
         )
     }
