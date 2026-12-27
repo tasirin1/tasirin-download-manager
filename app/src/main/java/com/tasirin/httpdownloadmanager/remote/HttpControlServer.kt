@@ -5802,64 +5802,27 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             "mkdir" -> {
                 if (!isNameValid(name)) return false
-                // Kanonikal induk tepercaya (issue #2110): cabang ini
-                // satu-satunya cabang tulis tanpa pola #2078 — tak ada
-                // tangkapan kanonikal, tak ada verifikasi ulang, tak ada
-                // fsModifyGate — padahal mkdirs() mengikuti induk yang
-                // ditukar symlink ke folder korban di antara cek
-                // isFsPathAllowed di pintu masuk dan pemakaian path.
-                // mkdirs() membuat induk perantara yang hilang juga,
-                // jadi induk yang benar-benar dipakai bukan string path
-                // (yang mungkin belum ada) melainkan leluhur terdalam
-                // yang ADA: kanonikalnyalah yang ditangkap dan
-                // diverifikasi ulang. Tangkap + verifikasi + mkdirs
-                // di dalam gerbang yang sama (pola cabang delete):
-                // tak ada operasi pindah dalam proses yang bisa menyela
-                // antara vonis aman dan pembuatan direktori.
+                // Satu folder di folder aktif yang SUDAH ada
+                // (issue #3054): path yang belum ada sebelumnya
+                // menciptakan seluruh rantai perantara sekaligus
+                // lewat mkdirs(), bukan satu folder seperti UI
+                // janjikan. Pembuatan satu tingkatnya diverifikasi
+                // per komponen di dalam gerbang yang sama (pola
+                // cabang delete) agar induk yang ditukar symlink
+                // tak mengarahkan pembuatan keluar root.
                 synchronized(fsModifyGate) {
-                    runCatching {
-                        val existingAncestor =
-                            generateSequence(file) { it.parentFile }
-                                .firstOrNull { it.isDirectory }
-                        val trustedAncestorCanon = existingAncestor?.let {
-                            runCatching { it.canonicalFile.absolutePath }.getOrNull()
-                        }
-                        // Verifikasi ulang sebelum mkdirs (issue #2110):
-                        // induk yang ditukar symlink membuat mkdirs
-                        // mendarat di folder korban.
-                        if (existingAncestor == null || trustedAncestorCanon == null ||
-                            !isFsPathAllowed(trustedAncestorCanon) ||
-                            !dirStillCanonical(existingAncestor, trustedAncestorCanon)
-                        ) return@runCatching false
+                    if (!file.isDirectory) {
+                        false
+                    } else {
                         val target = File(file, name)
-                        val created = target.mkdirs()
+                        val created = !target.exists() &&
+                            createDirChainVerified(target)
                         if (created) {
-                            // Pasca-cek (issue #2110): tangkapan di atas
-                            // bisa sudah tertukar sebelum ditangkap
-                            // (jendela antara cek pintu masuk dan
-                            // tangkapan), dan symlink bisa ditanam pada
-                            // komponen perantara yang hilang di antara
-                            // verifikasi ulang dan mkdirs — keduanya
-                            // membuat direktori baru mendarat di luar
-                            // root. Kanonikal hasil akhir dinilai
-                            // langsung terhadap root, bukan terhadap
-                            // tangkapan. Bila mendarat di luar root,
-                            // hapus daun yang baru dibuat (hanya itu
-                            // yang pasti milik operasi ini; perantara
-                            // yang ditanam penyerang atau sudah ada
-                            // sebelumnya jangan disentuh) lalu
-                            // gagal-tertutup.
-                            val targetCanon =
-                                runCatching { target.canonicalPath }.getOrNull()
-                            if (targetCanon == null || !isFsPathAllowed(targetCanon)) {
-                                runCatching { target.delete() }
-                                return@runCatching false
-                            }
                             invalidateFsMediaCache()
                             invalidateGalleryCache()
                         }
                         created
-                    }.getOrDefault(false)
+                    }
                 }
             }
             else -> false
@@ -6152,18 +6115,94 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         return null
     }
 
+    /** Buat rantai direktori [dir] satu komponen sekali jalan
+     *  dengan verifikasi per komponen (issue #3054): `mkdirs()`
+     *  polos menciptakan seluruh rantai sekaligus dan komponen
+     *  tengah yang ditukar symlink keluar root di antara cek
+     *  leluhur dan pembuatan membuat direktori perantara
+     *  tercipta di luar root, sedangkan pembersihan lama hanya
+     *  menghapus daun. Di sini tiap komponen dibuat dengan
+     *  `mkdir()` satu tingkat: induk diverifikasi ulang terhadap
+     *  kanonikal harapan sebelum membuat, dan kanonikal hasil
+     *  wajib persis kanonikal-induk + nama komponen serta di
+     *  dalam root sebelum komponen berikut dibuat — penukaran
+     *  hanya bisa mengenai komponen yang sedang dibuat, dan
+     *  kegagalan menghapus komponen kosong buatan operasi ini
+     *  terbalik (daun dulu) sehingga tak ada perantara yatim.
+     *  Direktori yang sudah ada diterima hanya bila kanonikalnya
+     *  di dalam root. Algoritma dibuktikan port Python 1:1
+     *  (port-3054-mkdir-chain.py). */
+    private fun createDirChainVerified(dir: File): Boolean {
+        if (dir.isDirectory) {
+            val canon = runCatching { dir.canonicalPath }.getOrNull()
+            return canon != null && isFsPathAllowed(canon)
+        }
+        val missing = mutableListOf<File>()
+        var cur: File? = dir
+        while (cur != null && !cur.isDirectory) {
+            // Komponen tengah yang ada tapi bukan direktori
+            // (berkas/symlink rusak) tak boleh dilewati.
+            if (cur.exists()) return false
+            missing.add(cur)
+            cur = cur.parentFile
+        }
+        val ancestor = cur ?: return false
+        val ancestorCanon = runCatching {
+            ancestor.canonicalFile.absolutePath
+        }.getOrNull() ?: return false
+        if (!isFsPathAllowed(ancestorCanon) ||
+            !dirStillCanonical(ancestor, ancestorCanon)
+        ) {
+            return false
+        }
+        val created = mutableListOf<File>()
+        fun fail(): Boolean {
+            // Hanya direktori kosong buatan operasi ini yang
+            // dihapus (delete gagal pada yang tak kosong).
+            for (component in created.asReversed()) {
+                runCatching { component.delete() }
+            }
+            return false
+        }
+        var expectedParentCanon = ancestorCanon
+        for (component in missing.asReversed()) {
+            val parent = component.parentFile ?: return fail()
+            if (!dirStillCanonical(parent, expectedParentCanon)) {
+                return fail()
+            }
+            if (component.mkdir()) {
+                created.add(component)
+            } else if (!component.isDirectory) {
+                return fail()
+            }
+            val canon = runCatching {
+                component.canonicalFile.absolutePath
+            }.getOrNull() ?: return fail()
+            val expected = expectedParentCanon.trimEnd('/') +
+                "/" + component.name
+            if (canon != expected || !isFsPathAllowed(canon)) {
+                return fail()
+            }
+            expectedParentCanon = canon
+        }
+        return dir.isDirectory
+    }
+
     private fun moveMediaToFile(uri: Uri, dest: String): Boolean {
         if (!isFsPathAllowed(dest)) return false
         val dir = File(dest)
-        if (!dir.isDirectory && !dir.mkdirs()) return false
+        // Rantai tujuan dibuat per komponen terverifikasi
+        // (issue #3054), bukan mkdirs() polos.
+        if (!createDirChainVerified(dir)) return false
         // Kanonikal induk tepercaya (issue #2078): ditangkap SEBELUM
         // query IPC DISPLAY_NAME di bawah — jendela lebar tempat
         // penanam bisa menukar folder tujuan dengan symlink ke folder
         // korban. Klaim nanti memverifikasi patokan ini, jadi penukaran
         // selama IPC tertangkap sebelum byte apa pun ditulis.
         val trustedDirCanon = runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: return false
-        // (issue #2265) Nilai tangkapan terhadap root: mkdirs di atas
-        // adalah jendela penukaran terlebar di situs ini.
+        // (issue #2265) Nilai tangkapan terhadap root: pembuatan
+        // rantai di atas adalah jendela penukaran terlebar di
+        // situs ini.
         if (!isFsPathAllowed(trustedDirCanon)) return false
         val sourceName = mediaStoreName(uri) ?: return false
         // DISPLAY_NAME dari provider tak boleh dipercaya mentah: separator
