@@ -133,6 +133,14 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
      *  engine berhenti sesudahnya. */
     private var trailingSubmitJob: Job? = null
     private var emptyGateJob: Job? = null
+    // Layar fatal onCreate (issue #2996): kolektor yang sudah
+    // terlanjur jalan sebelum bagian onCreate berikutnya melempar
+    // wajib berhenti — tanpa ini ia tetap auto-open berkas dan
+    // submitRows ke RecyclerView yang kontennya sudah diganti
+    // layar fatal.
+    private var fatalErrorShown = false
+    private var listCollectorJob: Job? = null
+    private var weakStorageCollectorJob: Job? = null
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* hasil izin tidak wajib untuk fungsi inti */ }
@@ -413,10 +421,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // saat kembali STARTED, jadi tangkapan transisi
         // auto-open saat kembali ke depan tetap bekerja
         // (lastItemStates tak diperbarui selama STOPPED).
-        lifecycleScope.launch {
+        listCollectorJob = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 val collectScope = this
                 App.engine.items.collect { items ->
+                    if (fatalErrorShown) return@collect
                     val sizeChanged = items.size != lastItems.size
                     lastItems = items
                     // Auto-open file yang baru selesai (video → player; APK → installer).
@@ -517,8 +526,9 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // selama ada kredensial tersimpan plaintext — bukan toast sekali.
         // StateFlow hanya meng-emit saat nilainya berubah, jadi set
         // visibilitas di sini murah.
-        lifecycleScope.launch {
+        weakStorageCollectorJob = lifecycleScope.launch {
             App.engine.weakCredentialStorage.collect { weak ->
+                if (fatalErrorShown) return@collect
                 binding.textWeakStorageWarning.visibility =
                     if (weak) View.VISIBLE else View.GONE
             }
@@ -567,6 +577,14 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
 
     @SuppressLint("SetTextI18n")
     private fun showFatalError(t: Throwable) {
+        // Hentikan kolektor onCreate yang sudah jalan (issue
+        // #2996) sebelum konten diganti layar fatal: emisi
+        // berikutnya tak boleh auto-open/submitRows lagi.
+        fatalErrorShown = true
+        listCollectorJob?.cancel()
+        weakStorageCollectorJob?.cancel()
+        trailingSubmitJob?.cancel()
+        emptyGateJob?.cancel()
         App.appendCrash(this, "onCreate", t)
         // Layar hanya menampilkan ringkasan (issue #1661): stack
         // trace penuh rentan intip bahu/screenshot — jejak
