@@ -2610,6 +2610,16 @@ def admin_consistency() -> Result:
             problems.append(
                 "verify.yml: langkah CHANGELOG hilang — scripts/check_changelog.py tak lagi dipanggil, gerbang CHANGELOG CI mati diam-diam (issue #1992)"
             )
+        # Langkah check_repo wajib ADA (issue #3012): sebelumnya ia
+        # hanya diperiksa bila ada (if:/continue-on-error di atas),
+        # jadi penghapusan utuh atau `|| true` lolos gerbangnya
+        # sendiri dan suite gerbang versi base atas kode PR bisa
+        # dicabut dalam satu PR. Dinilai dari bukti _run_nyata
+        # yang sama: komentar/echo/penelan kegagalan bukan bukti.
+        if "python3 scripts/check_repo.py" not in verify_yml:
+            problems.append(
+                "verify.yml: langkah check_repo hilang — suite gerbang versi base tak lagi menilai kode PR (issue #3012)"
+            )
     except Exception as exc:  # bernama, bukan traceback (#2495)
         problems.append(f"verify.yml tak terbaca: {exc}")
     try:
