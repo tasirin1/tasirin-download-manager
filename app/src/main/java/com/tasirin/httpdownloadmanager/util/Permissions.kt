@@ -32,6 +32,19 @@ object Permissions {
         else -> null
     }
 
+    /** Penolakan permanen izin WRITE API 23-28 (issue #2994):
+     *  dinilai dari callback hasil permintaan — izin baru saja
+     *  diminta, jadi rationale false di sana berarti Android
+     *  tak akan menampilkan dialog lagi ("don't ask again" /
+     *  ditolak berulang), bukan belum-pernah-diminta. Satu-
+     *  satunya jalan keluar adalah halaman pengaturan aplikasi.
+     *  Murni agar bisa di-unit-test. */
+    internal fun writePermissionPermanentlyDenied(
+        sdk: Int,
+        granted: Boolean,
+        shouldShowRationale: Boolean
+    ): Boolean = sdk in 23..28 && !granted && !shouldShowRationale
+
     fun missingRuntime(context: Context): Array<String> {
         val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 33 &&

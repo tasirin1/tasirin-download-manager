@@ -169,6 +169,20 @@ class PermissionsMediaTest {
     }
 
     @Test
+    fun `penolakan permanen izin write api 23 sampai 28 terdeteksi`() {
+        // Ekspektasi port Python 1:1 port-2994.py (7 kasus):
+        // ditolak + rationale false sesudah permintaan = permanen,
+        // hanya di API 23-28 tempat izin WRITE diminta runtime.
+        assertTrue(Permissions.writePermissionPermanentlyDenied(23, false, false))
+        assertTrue(Permissions.writePermissionPermanentlyDenied(28, false, false))
+        assertFalse(Permissions.writePermissionPermanentlyDenied(26, false, true))
+        assertFalse(Permissions.writePermissionPermanentlyDenied(26, true, false))
+        assertFalse(Permissions.writePermissionPermanentlyDenied(29, false, false))
+        assertFalse(Permissions.writePermissionPermanentlyDenied(30, false, false))
+        assertFalse(Permissions.writePermissionPermanentlyDenied(22, false, false))
+    }
+
+    @Test
     fun `mematikan saklar di bawah 30 cukup tulis pref`() {
         // Issue #1929: di bawah 30 pref-lah akses yang berlaku.
         assertTrue(Permissions.fullAccessOffByPrefForSdk(23))

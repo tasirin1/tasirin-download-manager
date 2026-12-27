@@ -200,4 +200,33 @@ class ActivityFinishingGuardTest {
         val body = functionBody(src, "private fun openFolder(item: DownloadItem)")
         assertGuardedAfterHop(body, "Toast.makeText")
     }
+
+    @Test
+    fun `layar fatal menghentikan kolektor daftar main`() {
+        // Issue #2996: kolektor diluncurkan di dalam try onCreate;
+        // bagian sesudahnya yang melempar menampilkan layar fatal
+        // tetapi kolektor tetap hidup dan bisa auto-open berkas.
+        val src = stripComments(
+            source(
+                "src/main/java/com/tasirin/httpdownloadmanager/" +
+                    "MainActivity.kt"
+            )
+        )
+        assertTrue(src.contains("listCollectorJob = lifecycleScope.launch"))
+        assertTrue(
+            src.contains("weakStorageCollectorJob = lifecycleScope.launch")
+        )
+        assertTrue(src.contains("if (fatalErrorShown) return@collect"))
+        val fatal = functionBody(src, "private fun showFatalError")
+        assertTrue(fatal.contains("fatalErrorShown = true"))
+        assertTrue(fatal.contains("listCollectorJob?.cancel()"))
+        assertTrue(fatal.contains("weakStorageCollectorJob?.cancel()"))
+        assertTrue(fatal.contains("trailingSubmitJob?.cancel()"))
+        assertTrue(fatal.contains("emptyGateJob?.cancel()"))
+        // Pembatalan wajib sebelum konten diganti layar fatal.
+        assertTrue(
+            fatal.indexOf("listCollectorJob?.cancel()") <
+                fatal.indexOf("setContentView(tv)")
+        )
+    }
 }

@@ -192,19 +192,189 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `cek update single flight lintas layar dan presentasi ke layar depan`() {
+        // Ekspektasi port Python 1:1 port-2992.py (4 kasus target
+        // + gerbang): pemanggil STARTED menang, pemanggil STOPPED
+        // menyerahkan presentasi ke layar depan, tanpa layar
+        // STARTED tak ada dialog yang lahir di back stack.
+        assertEquals(
+            UpdateFlow.UpdatePresentTarget.CALLER,
+            UpdateFlow.updatePresentTarget(true, true)
+        )
+        assertEquals(
+            UpdateFlow.UpdatePresentTarget.CALLER,
+            UpdateFlow.updatePresentTarget(true, false)
+        )
+        assertEquals(
+            UpdateFlow.UpdatePresentTarget.FOREGROUND,
+            UpdateFlow.updatePresentTarget(false, true)
+        )
+        assertEquals(
+            UpdateFlow.UpdatePresentTarget.NONE,
+            UpdateFlow.updatePresentTarget(false, false)
+        )
+        // Gerbang se-aplikasi: akuisisi kedua gagal selama cek
+        // pertama belum dilepas, lalu berhasil sesudah dilepas.
+        assertTrue(UpdateFlow.tryBeginUpdateCheck())
+        try {
+            assertTrue(UpdateFlow.isUpdateCheckInFlight())
+            assertTrue(!UpdateFlow.tryBeginUpdateCheck())
+        } finally {
+            UpdateFlow.endUpdateCheck()
+        }
+        assertTrue(!UpdateFlow.isUpdateCheckInFlight())
+        assertTrue(UpdateFlow.tryBeginUpdateCheck())
+        UpdateFlow.endUpdateCheck()
+        // attach() wajib menggerbang STARTED sebelum melepas
+        // dialog layar lain (issue #2992).
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )!!.readText()
+        val attach = src.substring(
+            src.indexOf("private fun attach("),
+            src.indexOf("private fun showProgress")
+        )
+        assertTrue(
+            attach.indexOf("Lifecycle.State.STARTED") in
+                0 until attach.indexOf("dismissDialog(target)")
+        )
+    }
+
+    @Test
+    fun `slot dialog settings dan update berbagi satu antrean`() {
+        // Ekspektasi port Python 1:1 port-2995.py (4 kasus):
+        // dialog async yang kalah slot diantre, bukan dibuang
+        // senyap, dan tak menumpuk di atas dialog update.
+        assertEquals(
+            UpdateFlow.DialogSlotAction.SHOW,
+            UpdateFlow.dialogSlotAction(false, false)
+        )
+        assertEquals(
+            UpdateFlow.DialogSlotAction.QUEUE,
+            UpdateFlow.dialogSlotAction(true, false)
+        )
+        assertEquals(
+            UpdateFlow.DialogSlotAction.QUEUE,
+            UpdateFlow.dialogSlotAction(false, true)
+        )
+        assertEquals(
+            UpdateFlow.DialogSlotAction.QUEUE,
+            UpdateFlow.dialogSlotAction(true, true)
+        )
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )!!.readText()
+        // Dialog update menunggu slot Settings kosong dan
+        // memberi tahu pendengar saat ia tutup.
+        assertTrue(src.contains("isExternalDialogShowing(activity)"))
+        assertTrue(src.contains("notifyDialogDismissed(activity)"))
+        val settings = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "SettingsActivity.kt"
+        )!!.readText()
+        assertTrue(settings.contains("registerExternalDialog(this, dialog)"))
+        assertTrue(settings.contains("isDialogShowingOn(this)"))
+        // Pemilih volume + diagnostik mengantre saat kalah slot.
+        assertTrue(
+            settings.split("pendingDialogRetries.add").size - 1 >= 6
+        )
+    }
+
+    @Test
+    fun `sesi ready berkas hilang diberi tahu dan diunduh ulang`() {
+        // Ekspektasi port Python 1:1 port-2998.py (7 kasus):
+        // sudah terpasang senyap, berkas hilang sebelum
+        // terpasang wajib berstatus.
+        val ready = UpdateFlow.SessionPhase.READY
+        assertEquals(
+            UpdateFlow.ReadyClearReason.NONE,
+            UpdateFlow.readyClearReason(ready, true, 10, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.FILE_MISSING,
+            UpdateFlow.readyClearReason(ready, false, 10, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.ALREADY_INSTALLED,
+            UpdateFlow.readyClearReason(ready, true, 11, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.ALREADY_INSTALLED,
+            UpdateFlow.readyClearReason(ready, false, 11, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.ALREADY_INSTALLED,
+            UpdateFlow.readyClearReason(ready, false, 12, 11)
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.NONE,
+            UpdateFlow.readyClearReason(
+                UpdateFlow.SessionPhase.DOWNLOADING, false, 10, 11
+            )
+        )
+        assertEquals(
+            UpdateFlow.ReadyClearReason.NONE,
+            UpdateFlow.readyClearReason(
+                UpdateFlow.SessionPhase.FAILED, false, 10, 11
+            )
+        )
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )!!.readText()
+        // Jalur ketuk cek: FILE_MISSING jatuh ke unduh ulang
+        // (tanpa return), jalur tempel: toast + status.
+        assertTrue(src.contains("ReadyClearReason.FILE_MISSING"))
+        assertTrue(src.contains("R.string.update_cache_missing"))
+    }
+
+    @Test
     fun `vonis latest membuang antrean update`() {
         // Issue #2845: clearCachedUpdate wajib membuang
-        // pendingRequest sebelum kembali dini untuk sesi
-        // DOWNLOADING, agar antrean lama tak dimulai sesudah
-        // sesi berjalan selesai.
+        // pendingRequest lebih dulu, agar antrean lama tak
+        // dimulai sesudah sesi berjalan selesai.
         val src = SourceLocator.findSource(
             "src/main/java/com/tasirin/httpdownloadmanager/util/UpdateFlow.kt"
         )!!.readText()
         val clearAt = src.indexOf("fun clearCachedUpdate")
         assertTrue(clearAt >= 0)
-        val body = src.substring(clearAt, src.indexOf("private fun deleteUpdatesDir", clearAt))
+        val body = src.substring(clearAt, src.indexOf("private fun notifyLatest", clearAt))
         assertTrue(body.indexOf("pendingRequest = null") in 0 until
-            body.indexOf("SessionPhase.DOWNLOADING"))
+            body.indexOf("latestAction(pending?.phase)"))
+    }
+
+    @Test
+    fun `vonis latest membatalkan unduhan update yang berjalan`() {
+        // Ekspektasi port Python 1:1 port-2993.py (4 kasus):
+        // Latest saat DOWNLOADING membatalkan sesi, bukan
+        // membiarkannya selesai lalu menawarkan pasang versi
+        // yang baru saja dinyatakan tidak ada.
+        assertEquals(
+            UpdateFlow.LatestAction.CANCEL_DOWNLOADING,
+            UpdateFlow.latestAction(UpdateFlow.SessionPhase.DOWNLOADING)
+        )
+        assertEquals(
+            UpdateFlow.LatestAction.CLEAR_SESSION,
+            UpdateFlow.latestAction(UpdateFlow.SessionPhase.READY)
+        )
+        assertEquals(
+            UpdateFlow.LatestAction.CLEAR_SESSION,
+            UpdateFlow.latestAction(UpdateFlow.SessionPhase.FAILED)
+        )
+        assertEquals(
+            UpdateFlow.LatestAction.CLEAR_CACHE_ONLY,
+            UpdateFlow.latestAction(null)
+        )
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/UpdateFlow.kt"
+        )!!.readText()
+        val clearAt = src.indexOf("fun clearCachedUpdate")
+        val body = src.substring(clearAt, src.indexOf("private fun notifyLatest", clearAt))
+        assertTrue(body.contains("target.supersededByLatest = true"))
+        assertTrue(body.contains("requestCancel(target)"))
+        assertTrue(body.contains("notifyLatest(target, context)"))
     }
 
     @Test

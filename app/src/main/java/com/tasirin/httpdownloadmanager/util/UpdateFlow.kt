@@ -27,6 +27,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -59,6 +60,82 @@ object UpdateFlow {
     }
 
     internal enum class PendingStartAction { START_BOUND, START_UNBOUND }
+
+    internal enum class UpdatePresentTarget { CALLER, FOREGROUND, NONE }
+
+    internal enum class ReadyClearReason {
+        NONE, ALREADY_INSTALLED, FILE_MISSING
+    }
+
+    /** Alasan sesi READY dibersihkan (issue #2998): sudah
+     *  terpasang memang senyap (kembali dari installer sukses),
+     *  tetapi berkas cache yang hilang sebelum terpasang wajib
+     *  diberi tahu / diunduh ulang, bukan lenyap tanpa status.
+     *  ALREADY_INSTALLED menang atas FILE_MISSING. Murni agar
+     *  bisa di-unit-test. */
+    internal fun readyClearReason(
+        phase: SessionPhase,
+        fileExists: Boolean,
+        installedVersionCode: Long,
+        readyVersionCode: Int
+    ): ReadyClearReason = when {
+        phase != SessionPhase.READY -> ReadyClearReason.NONE
+        installedVersionCode >= readyVersionCode ->
+            ReadyClearReason.ALREADY_INSTALLED
+        !fileExists -> ReadyClearReason.FILE_MISSING
+        else -> ReadyClearReason.NONE
+    }
+
+    internal enum class DialogSlotAction { SHOW, QUEUE }
+
+    /** Slot dialog satu layar (issue #2995): dialog Settings
+     *  async dan dialog update berbagi satu slot — yang datang
+     *  saat slot terisi diantre, bukan dibuang senyap dan bukan
+     *  menumpuk di atas dialog cancelable=false. Murni agar
+     *  bisa di-unit-test. */
+    internal fun dialogSlotAction(
+        settingsDialogShowing: Boolean,
+        updateDialogShowing: Boolean
+    ): DialogSlotAction =
+        if (settingsDialogShowing || updateDialogShowing) {
+            DialogSlotAction.QUEUE
+        } else {
+            DialogSlotAction.SHOW
+        }
+
+    internal enum class LatestAction {
+        CANCEL_DOWNLOADING, CLEAR_SESSION, CLEAR_CACHE_ONLY
+    }
+
+    /** Aksi vonis Latest atas sesi yang ada (issue #2993):
+     *  unduhan berjalan wajib dibatalkan — vonis terbaru tak
+     *  boleh berdampingan dengan tawaran pasang versi yang baru
+     *  saja dinyatakan tidak ada/ditarik. Sesi siap/gagal cukup
+     *  dibuang, tanpa sesi cukup bersihkan cache. Murni agar
+     *  bisa di-unit-test. */
+    internal fun latestAction(phase: SessionPhase?): LatestAction =
+        when (phase) {
+            SessionPhase.DOWNLOADING -> LatestAction.CANCEL_DOWNLOADING
+            SessionPhase.READY, SessionPhase.FAILED ->
+                LatestAction.CLEAR_SESSION
+            null -> LatestAction.CLEAR_CACHE_ONLY
+        }
+
+    /** Layar tujuan presentasi hasil cek update (issue #2992):
+     *  pemanggil yang masih STARTED menang; pemanggil yang sudah
+     *  STOPPED (pengguna pindah layar selagi cek jaringan jalan)
+     *  tak boleh merebut dialog dari layar depan — hasil ditempel
+     *  ke activity depan terakhir yang tercatat, atau jalan tanpa
+     *  dialog sampai attachPending berikutnya. Murni agar bisa
+     *  di-unit-test. */
+    internal fun updatePresentTarget(
+        callerStarted: Boolean,
+        foregroundStarted: Boolean
+    ): UpdatePresentTarget = when {
+        callerStarted -> UpdatePresentTarget.CALLER
+        foregroundStarted -> UpdatePresentTarget.FOREGROUND
+        else -> UpdatePresentTarget.NONE
+    }
 
     /** Progres dialog cukup diperbarui 4x/detik (issue
      *  #2831): potongan 64 KB di jaringan cepat tiba ratusan
@@ -184,6 +261,10 @@ object UpdateFlow {
     private class Session(val info: UpdateInfo) {
         var phase: SessionPhase = SessionPhase.DOWNLOADING
         val cancelled = AtomicBoolean(false)
+        // Dibatalkan oleh vonis Latest (issue #2993): akhir sesi
+        // tak menampilkan toast/status batal — pengguna sudah
+        // diberi tahu versi terpasang adalah yang terbaru.
+        var supersededByLatest: Boolean = false
         val connection = AtomicReference<HttpURLConnection?>(null)
         @Volatile var done: Long = 0L
         @Volatile var lastProgressUiMs: Long = 0L
@@ -209,6 +290,91 @@ object UpdateFlow {
     @Volatile
     private var pendingRequest: PendingRequest? = null
 
+    /** Gerbang cek update se-aplikasi (issue #2992): penjaga
+     *  per-instance Main/Settings membiarkan dua cek jaringan
+     *  berjalan paralel lintas layar dan yang selesai belakangan
+     *  merebut dialog dari layar depan. Satu cek pada satu waktu
+     *  untuk seluruh aplikasi. */
+    private val updateCheckInFlight = AtomicBoolean(false)
+
+    /** Activity depan terakhir yang tercatat lewat attachPending
+     *  (onResume Main/Settings, issue #2992): tujuan presentasi
+     *  hasil cek yang pemanggilnya sudah STOPPED. Weak + dinilai
+     *  ulang STARTED saat dipakai, jadi activity hancur/STOPPED
+     *  tak pernah menerima dialog. */
+    @Volatile
+    private var foregroundRef: WeakReference<AppCompatActivity>? = null
+
+    /** Ambil gerbang cek update; false = cek lain sedang jalan
+     *  di layar mana pun (issue #2992). */
+    fun tryBeginUpdateCheck(): Boolean =
+        updateCheckInFlight.compareAndSet(false, true)
+
+    /** Lepas gerbang cek update (issue #2992); aman dipanggil
+     *  berulang dari finally pemanggil. */
+    fun endUpdateCheck() {
+        updateCheckInFlight.set(false)
+    }
+
+    fun isUpdateCheckInFlight(): Boolean = updateCheckInFlight.get()
+
+    /** Dialog non-update yang sedang tampil per activity
+     *  (issue #2995), didaftarkan SettingsActivity.showOnce:
+     *  dialog update tak menumpuk di atasnya, melainkan
+     *  menunggu attachPending sesudah dialog itu tutup.
+     *  Kunci + nilai weak agar activity/dialog tak tertahan
+     *  sesi singleton. */
+    private val externalDialogs =
+        WeakHashMap<AppCompatActivity, WeakReference<AlertDialog>>()
+
+    fun registerExternalDialog(
+        activity: AppCompatActivity,
+        dialog: AlertDialog
+    ) {
+        externalDialogs[activity] = WeakReference(dialog)
+    }
+
+    private fun isExternalDialogShowing(
+        activity: AppCompatActivity
+    ): Boolean = externalDialogs[activity]?.get()?.isShowing == true
+
+    /** True bila dialog sesi update sedang tampil di
+     *  [activity] (issue #2995): showOnce Settings mengantre
+     *  dialognya alih-alih menumpuk di atasnya. */
+    fun isDialogShowingOn(activity: AppCompatActivity): Boolean {
+        val pending = session ?: return false
+        return pending.dialog?.isShowing == true &&
+            pending.dialogActivity?.get() === activity
+    }
+
+    /** Pendengar tutup dialog update (issue #2995): Settings
+     *  mendaftarkannya agar antrean dialognya jalan sesudah
+     *  dialog update tutup. Dilepas di onDestroy pemiliknya;
+     *  activity dinilai weak sebelum pendengar dipanggil. */
+    @Volatile
+    private var dialogDismissedListener:
+        Pair<WeakReference<AppCompatActivity>, () -> Unit>? = null
+
+    fun registerDialogDismissedListener(
+        activity: AppCompatActivity,
+        listener: () -> Unit
+    ) {
+        dialogDismissedListener = WeakReference(activity) to listener
+    }
+
+    fun clearDialogDismissedListener(activity: AppCompatActivity) {
+        if (dialogDismissedListener?.first?.get() === activity) {
+            dialogDismissedListener = null
+        }
+    }
+
+    private fun notifyDialogDismissed(activity: AppCompatActivity) {
+        val registered = dialogDismissedListener ?: return
+        if (registered.first.get() === activity) {
+            registered.second.invoke()
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /**
@@ -223,11 +389,36 @@ object UpdateFlow {
         onStatus: (String) -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
+        // Hasil cek hanya dipresentasikan ke layar STARTED
+        // (issue #2992): pemanggil STOPPED tak merebut dialog
+        // dari layar depan dan tak melahirkan dialog tak terlihat
+        // di back stack; tanpa layar STARTED sesi jalan tanpa
+        // dialog sampai attachPending berikutnya.
+        val callerStarted = activity.lifecycle.currentState
+            .isAtLeast(Lifecycle.State.STARTED)
+        if (callerStarted) foregroundRef = WeakReference(activity)
+        val foreground = foregroundRef?.get()?.takeIf {
+            !it.isFinishing && !it.isDestroyed &&
+                it.lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED)
+        }
+        val target = when (
+            updatePresentTarget(callerStarted, foreground != null)
+        ) {
+            UpdatePresentTarget.CALLER -> activity
+            UpdatePresentTarget.FOREGROUND -> foreground
+            UpdatePresentTarget.NONE -> null
+        }
+        // Callback status hanya sah untuk activity pemanggil;
+        // layar depan lain menerima dialog tanpa callback asing.
+        val targetStatus = if (target === activity) onStatus else null
         val existing = session
         if (existing != null) {
             when {
                 existing.phase == SessionPhase.DOWNLOADING -> {
-                    bind(existing, activity, onStatus)
+                    if (target != null) {
+                        bind(existing, target, targetStatus)
+                    }
                     if (shouldQueueUpdateRequest(
                             existing.phase,
                             existing.cancelled.get(),
@@ -259,25 +450,51 @@ object UpdateFlow {
                                 ),
                                 Toast.LENGTH_SHORT
                             ).show()
-                        } else {
-                            attach(existing, activity)
+                        } else if (target != null) {
+                            attach(existing, target)
                         }
-                    } else {
-                        attach(existing, activity)
+                    } else if (target != null) {
+                        attach(existing, target)
                     }
                     return
                 }
                 existing.phase == SessionPhase.READY &&
                     existing.info.versionCode == info.versionCode -> {
-                    bind(existing, activity, onStatus)
-                    attach(existing, activity)
-                    return
+                    when (
+                        readyClearReason(
+                            existing.phase,
+                            existing.file?.isFile == true,
+                            installedVersionCode(activity),
+                            info.versionCode
+                        )
+                    ) {
+                        // Berkas cache hilang (issue #2998):
+                        // ketukan cek ini mengunduh ulang, bukan
+                        // menempel ke sesi kosong lalu pulang
+                        // tanpa unduhan pengganti.
+                        ReadyClearReason.FILE_MISSING -> {
+                            clearSession(existing)
+                            deleteUpdatesDir(activity)
+                        }
+                        ReadyClearReason.ALREADY_INSTALLED -> {
+                            clearSession(existing)
+                            deleteUpdatesDir(activity)
+                            return
+                        }
+                        ReadyClearReason.NONE -> {
+                            if (target != null) {
+                                bind(existing, target, targetStatus)
+                                attach(existing, target)
+                            }
+                            return
+                        }
+                    }
                 }
                 else -> clearSession(existing)
             }
         }
         pendingRequest = null
-        startSession(info, activity, onStatus, activity.applicationContext)
+        startSession(info, target, targetStatus, activity.applicationContext)
     }
 
     /** Mulai sesi unduh baru; [activity] null = jalan tanpa
@@ -316,6 +533,14 @@ object UpdateFlow {
         onStatus: ((String) -> Unit)? = null
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
+        // Catat layar depan walau belum ada sesi (issue #2992):
+        // hasil cek yang pemanggilnya keburu STOPPED dipresentasikan
+        // ke layar ini, bukan ke back stack.
+        if (activity.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            foregroundRef = WeakReference(activity)
+        }
         val pending = session ?: return
         bind(pending, activity, onStatus)
         attach(pending, activity)
@@ -329,23 +554,53 @@ object UpdateFlow {
     /** Bersihkan APK update di cache + sesi yang sudah tak
      *  relevan (issue #2631): dipanggil saat cek berstatus
      *  Latest (termasuk sesudah instalasi sukses). Unduhan
-     *  yang sedang berjalan tak disentuh. */
+     *  yang sedang berjalan ikut dibatalkan (issue #2993):
+     *  vonis terbaru tak boleh diikuti tawaran pasang versi
+     *  yang baru saja dinyatakan tidak ada/ditarik. */
     fun clearCachedUpdate(context: Context) {
         // Vonis Latest membuang antrean versi lain juga
-        // (issue #2845): sesi berjalan tak disentuh, tetapi
-        // permintaan terantre yang sudah tak relevan tak
-        // boleh dimulai sesudah sesi itu selesai.
+        // (issue #2845): permintaan terantre yang sudah tak
+        // relevan tak boleh dimulai sesudah sesi berjalan
+        // selesai/dibatalkan.
         pendingRequest = null
-        // Di bawah kunci folder yang sama dengan unduhan
-        // (issue #2693): bila unduhan baru saja mulai, seluruh
-        // pembersihan dilewati, bukan balapan hapus.
-        UpdateDownload.tryWithUpdatesDirLock {
-            val pending = session
-            if (pending?.phase == SessionPhase.DOWNLOADING) {
-                return@tryWithUpdatesDirLock
+        val pending = session
+        when (latestAction(pending?.phase)) {
+            LatestAction.CANCEL_DOWNLOADING -> {
+                val target = pending ?: return
+                target.supersededByLatest = true
+                notifyLatest(target, context)
+                dismissDialog(target)
+                requestCancel(target)
             }
-            if (pending != null) clearSession(pending)
-            deleteUpdatesDirLocked(context)
+            LatestAction.CLEAR_SESSION -> {
+                val target = pending ?: return
+                notifyLatest(target, context)
+                clearSession(target)
+                deleteUpdatesDir(context)
+            }
+            LatestAction.CLEAR_CACHE_ONLY -> deleteUpdatesDir(context)
+        }
+    }
+
+    /** Sampaikan vonis Latest ke layar pemilik sesi (issue
+     *  #2993): dialog progres/tawaran di layar depan tak boleh
+     *  hilang senyap hanya karena cek yang memvonis Latest
+     *  berjalan di layar lain. Pemanggil sendiri menampilkan
+     *  vonisnya, jadi toast hanya untuk layar yang berbeda. */
+    private fun notifyLatest(target: Session, caller: Context) {
+        val bound = liveActivity(target) ?: return
+        if (!bound.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            return
+        }
+        statusOf(target)?.invoke(
+            bound.getString(R.string.update_latest)
+        )
+        if (bound !== caller) {
+            Toast.makeText(
+                bound, R.string.update_latest, Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -507,8 +762,14 @@ object UpdateFlow {
             UpdateDownload.Result.Cancelled -> {
                 val activity = liveActivity(target)
                 val status = statusOf(target)
+                val superseded = target.supersededByLatest
                 clearSession(target)
-                if (activity != null) {
+                if (superseded) {
+                    // Vonis Latest sudah disampaikan (issue
+                    // #2993); sisa APK cache ikut dibuang dan
+                    // toast batal yang bertentangan tak tampil.
+                    deleteUpdatesDir(appContext)
+                } else if (activity != null) {
                     status?.invoke(
                         activity.getString(R.string.update_cancelled)
                     )
@@ -537,8 +798,11 @@ object UpdateFlow {
             UpdateDownload.Result.Busy -> {
                 val activity = liveActivity(target)
                 val status = statusOf(target)
+                val superseded = target.supersededByLatest
                 clearSession(target)
-                if (activity != null) {
+                if (superseded) {
+                    deleteUpdatesDir(appContext)
+                } else if (activity != null) {
                     status?.invoke(
                         activity.getString(
                             R.string.update_already_downloading
@@ -615,7 +879,36 @@ object UpdateFlow {
         attach(target, activity)
     }
 
+    private fun installedVersionCode(
+        activity: AppCompatActivity
+    ): Long = runCatching {
+        activity.packageManager
+            .packageInfoCompat(activity.packageName)
+            .versionCodeCompat()
+    }.getOrDefault(0L)
+
     private fun attach(target: Session, activity: AppCompatActivity) {
+        // Dialog hanya lahir di activity STARTED (issue #2992),
+        // sejajar gerbang startSession/present: menempel ke
+        // activity STOPPED melepas dialog layar depan lalu
+        // melahirkan dialog tak terlihat di back stack. Sesi
+        // dibiarkan utuh untuk attachPending berikutnya.
+        if (!activity.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            return
+        }
+        // Slot dialog layar ini sedang diisi dialog Settings
+        // (issue #2995): tunda presentasi, jangan menumpuk.
+        // Sesi tetap utuh; dismiss dialog Settings memanggil
+        // attachPending lagi. Dialog sesi yang sudah tampil di
+        // activity ini tak kena gerbang ini.
+        if (isExternalDialogShowing(activity) &&
+            !(target.dialog?.isShowing == true &&
+                target.dialogActivity?.get() === activity)
+        ) {
+            return
+        }
         // Vonis dinilai DULU sebelum gerbang dialog-tampil
         // (issue #2884): dialog tawaran yang masih tampil
         // sesudah kembali dari installer tak boleh menutupi
@@ -624,11 +917,7 @@ object UpdateFlow {
             target.dialog?.isShowing == true &&
                 target.dialogActivity?.get() === activity
         val installed = if (target.phase == SessionPhase.READY) {
-            runCatching {
-                activity.packageManager
-                    .packageInfoCompat(activity.packageName)
-                    .versionCodeCompat()
-            }.getOrDefault(0L)
+            installedVersionCode(activity)
         } else {
             0L
         }
@@ -652,10 +941,31 @@ object UpdateFlow {
             AttachAction.SHOW_OFFER -> offerInstall(target, activity)
             AttachAction.SHOW_FAILURE -> showFailure(target, activity)
             AttachAction.CLEAR_AND_IGNORE -> {
-                // Sudah terpasang (atau berkas hilang): sisa APK
-                // di cache ikut dibersihkan (issue #2631).
+                // Sudah terpasang memang senyap; berkas cache
+                // hilang sebelum terpasang diberi tahu (issue
+                // #2998) agar pengguna tahu harus cek lagi,
+                // bukan tawaran lenyap tanpa penjelasan.
+                val fileMissing = readyClearReason(
+                    target.phase,
+                    target.file?.isFile == true,
+                    installed,
+                    target.info.versionCode
+                ) == ReadyClearReason.FILE_MISSING
+                val status = statusOf(target)
                 clearSession(target)
                 deleteUpdatesDir(activity)
+                if (fileMissing) {
+                    status?.invoke(
+                        activity.getString(
+                            R.string.update_cache_missing
+                        )
+                    )
+                    Toast.makeText(
+                        activity,
+                        R.string.update_cache_missing,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
             AttachAction.IGNORE -> Unit
         }
@@ -704,7 +1014,10 @@ object UpdateFlow {
         target.dialogActivity = WeakReference(activity)
         target.progressBar = bar
         target.progressLabel = label
-        dialog.setOnDismissListener { forgetDialog(target, dialog) }
+        dialog.setOnDismissListener {
+            forgetDialog(target, dialog)
+            notifyDialogDismissed(activity)
+        }
     }
 
     private fun progressText(
@@ -808,7 +1121,10 @@ object UpdateFlow {
         }.getOrNull() ?: return
         target.dialog = dialog
         target.dialogActivity = WeakReference(activity)
-        dialog.setOnDismissListener { forgetDialog(target, dialog) }
+        dialog.setOnDismissListener {
+            forgetDialog(target, dialog)
+            notifyDialogDismissed(activity)
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (Permissions.needsInstallPermission(activity)) {
                 val launched = Permissions.requestInstallPermission(activity)
@@ -858,7 +1174,10 @@ object UpdateFlow {
         val dialog = runCatching { builder.show() }.getOrNull() ?: return
         target.dialog = dialog
         target.dialogActivity = WeakReference(activity)
-        dialog.setOnDismissListener { forgetDialog(target, dialog) }
+        dialog.setOnDismissListener {
+            forgetDialog(target, dialog)
+            notifyDialogDismissed(activity)
+        }
     }
 
     private fun forgetDialog(target: Session, dialog: AlertDialog) {
