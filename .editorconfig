@@ -13,5 +13,9 @@ indent_size = 2
 [*.{kt,kts,xml,md}]
 indent_size = 4
 
+# Gaya ktlint (issue #3076, meniru streamt): android_studio.
+[*.{kt,kts}]
+ktlint_code_style = android_studio
+
 [*.md]
 trim_trailing_whitespace = false

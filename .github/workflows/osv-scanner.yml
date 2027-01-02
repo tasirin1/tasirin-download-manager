@@ -1,0 +1,79 @@
+name: OSV-Scanner
+
+# Pemindaian CVE dependensi (issue #3076, meniru streamt): lockfile
+# Gradle dibuat di CI saja (dependency locking tidak diaktifkan di
+# build rilis), OSV memindai dependensi persis yang ter-resolve.
+# Gerbangnya langkah pindai SARIF di bawah: CVE dikenal = merah.
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  schedule:
+    - cron: "53 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    # Nama job ini masuk daftar WAJIB auto-merge.yml (issue #3076)
+    # — bila diganti, perbarui daftar WAJIB di sana.
+    name: OSV-Scanner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle (cache + verifikasi wrapper)
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+      - name: Buat gradle.lockfile untuk pemindaian
+        run: |
+          cat > /tmp/locking.init.gradle <<'INIT'
+          allprojects {
+              configurations.matching {
+                  it.name.endsWith("RuntimeClasspath")
+              }.all {
+                  resolutionStrategy.activateDependencyLocking()
+              }
+          }
+          INIT
+          ./gradlew :app:dependencies --write-locks \
+            -I /tmp/locking.init.gradle --stacktrace
+          test -s app/gradle.lockfile
+
+      - name: Pindai CVE dependensi (tabel di log)
+        id: osv
+        continue-on-error: true
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            --lockfile=app/gradle.lockfile
+
+      - name: Pindai CVE dependensi (SARIF)
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            --lockfile=app/gradle.lockfile
+            --format=sarif
+            --output-file=results.sarif
+
+      # SARIF disimpan sebagai artefak (pola streamt); gerbangnya
+      # langkah pindai di atas, bukan unggahan ke code scanning.
+      - name: Simpan SARIF OSV sebagai artefak
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osv-sarif
+          path: results.sarif
+          if-no-files-found: warn

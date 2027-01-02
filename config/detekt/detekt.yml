@@ -1,0 +1,10 @@
+# Konfigurasi detekt (issue #3076, meniru streamt): aturan bawaan,
+# temuan lama di baseline (config/detekt/baseline.xml), temuan baru
+# menggagalkan CI (failOnSeverity bawaan plugin = Error; blok
+# build.maxIssues detekt 1.x sudah dihapus di detekt 2.x).
+config:
+  validation: true
+  warningsAsErrors: false
+style:
+  MaxLineLength:
+    maxLineLength: 140

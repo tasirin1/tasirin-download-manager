@@ -3,6 +3,40 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.android.application)  // AGP 9: built-in Kotlin (KGP dibundel)
     id("jacoco")                            // laporan cakupan unit test (toolVersion default Gradle)
+    // Tools audit Kotlin (issue #3076, meniru streamt): temuan lama di
+    // baseline ter-commit, temuan baru menggagalkan job audit build.yml.
+    alias(libs.plugins.detekt)
+    alias(libs.plugins.ktlint)
+    alias(libs.plugins.kover)
+}
+
+detekt {
+    buildUponDefaultConfig.set(true)
+    allRules.set(false)
+    parallel.set(true)
+    config.setFrom(files("$rootDir/config/detekt/detekt.yml"))
+    baseline.set(file("$rootDir/config/detekt/baseline.xml"))
+}
+
+ktlint {
+    // Versi ktlint dipin eksplisit: default plugin bisa berubah antar
+    // rilis patch-nya. 2.0.0 = rilis ktlint terbaru (7 Des 2026).
+    version.set("2.0.0")
+    android.set(true)
+    baseline.set(file("$rootDir/config/ktlint/baseline.xml"))
+}
+
+// Gerbang coverage Kover (issue #3076): melengkapi JaCoCo yang sudah
+// ada (ambang LINE 15% di bawah). Batas konservatif supaya penurunan
+// besar tertangkap; angka pastinya disetel dari laporan CI pertama.
+kover {
+    reports {
+        verify {
+            rule {
+                minBound(1)
+            }
+        }
+    }
 }
 
 android {

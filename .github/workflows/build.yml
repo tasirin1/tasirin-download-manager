@@ -329,15 +329,71 @@ jobs:
           # arsip rilis — dihapus otomatis sesudah 1 hari.
           retention-days: 1
 
+  audit:
+    # Job audit Kotlin (issue #3076, meniru streamt): detekt +
+    # ktlint + coverage Kover. Temuan lama di baseline ter-commit
+    # (config/detekt/baseline.xml, config/ktlint/baseline.xml),
+    # temuan baru menggagalkan job ini dan menahan publish
+    # (needs di bawah). Lint + unit test + JaCoCo tetap di job
+    # build; unit test diulang di sini karena laporan Kover
+    # tanpa tes berjalan selalu 0% dan tidak berarti.
+    # Nama job ini dipakai auto-merge.yml sebagai check wajib
+    # (issue #1721) — bila diganti, perbarui daftar WAJIB di sana.
+    name: Audit Kotlin
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fd # v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Set up Gradle (cache + verifikasi wrapper)
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+      - name: Audit Kotlin (detekt, ktlint, coverage)
+        run: ./gradlew detekt ktlintCheck testDebugUnitTest koverXmlReport koverVerify --continue --stacktrace
+
+      # Baseline ktlint berbasis nomor baris: edit kode menggeser
+      # baris dan temuan lama muncul lagi. Baseline segar dibuat
+      # SESUDAH cek (gerbang tidak dilemahkan) dan diunggah supaya
+      # bisa di-commit apa adanya sesudah perubahan kode.
+      - name: Buat baseline ktlint segar
+        if: always()
+        run: ./gradlew ktlintGenerateBaseline --stacktrace || true
+
+      - name: Unggah laporan audit
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: audit-reports
+          path: |
+            app/build/reports/detekt/
+            app/build/reports/ktlint/
+            app/build/reports/kover/
+            config/ktlint/baseline.xml
+          if-no-files-found: ignore
+
   publish:
     name: Publish rilis
     # Satu-satunya job yang memegang contents:write (issue #1720).
     # Job build kini contents:read — token bertulis tak lagi beredar di
     # langkah build/PR, jadi action/dependensi yang terkompromi di run PR
     # tak bisa push ke main. Job ini hanya jalan di luar PR, sesudah
-    # job build berhasil, dan APK release transit lewat artifact
+    # job build + audit berhasil, dan APK release transit lewat artifact
     # `app-release` (retention 1 hari).
-    needs: build
+    needs: [build, audit]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       contents: write

@@ -1,0 +1,86 @@
+name: Tools bootstrap (sementara)
+
+# Workflow SEMENTARA issue #3076: verifikasi dependensi strict
+# menuntut gradle/verification-metadata.xml diregenerasi untuk
+# artefak plugin baru (detekt/ktlint/Kover), dan baseline
+# detekt/ktlint dihasilkan dari CI (build lokal dilarang AGENTS.md).
+# Workflow ini jalan hanya di branch tools-kotlin, menghasilkan
+# metadata + keyring + baseline + laporan Kover sebagai artefak
+# untuk di-commit. Dihapus sebelum branch masuk main; regenerasi
+# berikutnya memakai update-deps-verification.yml seperti biasa.
+on:
+  push:
+    branches: ["tools-kotlin"]
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: Bootstrap tools Kotlin
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Set up Gradle (cache + verifikasi wrapper)
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+      - name: Daftar task tools (bukti aktivasi plugin)
+        run: |
+          mkdir -p bootstrap-logs
+          ./gradlew tasks --all > bootstrap-logs/tasks.txt 2>&1 || true
+          grep -E 'detekt|ktlint|kover' bootstrap-logs/tasks.txt || echo "TIDAK ADA task tools"
+
+      # Satu invokasi: build (semua artefak CI ter-resolve, pola
+      # update-deps-verification) + pembuatan baseline + laporan
+      # Kover. detekt/ktlintCheck di dalam check bisa merah pada
+      # jalan pertama (baseline belum ada saat task-nya jalan);
+      # --continue memastikan semua tetap dikerjakan dan artefak
+      # di bawah tetap terunggah untuk dinilai.
+      - name: Regenerasi metadata verifikasi + baseline + laporan Kover
+        run: |
+          ./gradlew --write-verification-metadata pgp,sha256 --export-keys \
+            build detektBaseline ktlintGenerateBaseline \
+            koverXmlReport koverVerify \
+            --continue --stacktrace --no-daemon 2>&1 | tee bootstrap-logs/gradle-bootstrap.log
+          echo "exit gradle: ${PIPESTATUS[0]}" | tee bootstrap-logs/gradle-exit.txt
+
+      # Gerbang kunci dikenal (issue #1990) dicatat dulu, belum
+      # menggagalkan: kunci PGP penerbit baru diperiksa
+      # fingerprint-nya terhadap sumber resmi sebelum ditambahkan
+      # ke gradle/verification-known-keys.txt.
+      - name: Gerbang kunci PGP dikenal (dicatat)
+        if: always()
+        run: |
+          python3 scripts/check_verification_keys.py > bootstrap-logs/check-keys.txt 2>&1
+          echo "exit: $?" >> bootstrap-logs/check-keys.txt
+          cat bootstrap-logs/check-keys.txt
+
+      - name: Unggah hasil bootstrap
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tools-bootstrap
+          path: |
+            gradle/verification-metadata.xml
+            gradle/verification-keyring.keys
+            config/detekt/baseline.xml
+            config/ktlint/baseline.xml
+            app/build/reports/kover/
+            app/build/reports/detekt/
+            app/build/reports/ktlint/
+            bootstrap-logs/
+          if-no-files-found: warn

@@ -31,6 +31,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── .github/workflows/auto-merge.yml  # Komentar panduan PR Dependabot; langkah merge praktis tak terjangkau sejak #1772 (lihat kepala berkas)
 ├── .github/workflows/codeql.yml       # CodeQL: analisis keamanan statis Java/Kotlin + JavaScript (push, PR, mingguan)
 ├── .github/workflows/gitleaks.yml     # Deteksi secret ter-commit (push & PR)
+├── .github/workflows/osv-scanner.yml  # OSV-Scanner: pindai CVE dependensi dari lockfile CI (push, PR, mingguan; issue #3076)
 ├── .github/workflows/stale.yml       # Tutup PR/issue tidak aktif (mingguan)
 ├── .github/workflows/labeler.yml     # Label otomatis per path (config: .github/labeler.yml)
 ├── .github/workflows/audit-label.yml  # Label otomatis issue audit: sidik judul "[audit] " / isi "Audit Putaran " → label audit+security (pemicu issues.opened + sapuan harian 03:00, issue #1989)
@@ -40,7 +41,9 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── .github/PULL_REQUEST_TEMPLATE.md  # Template PR (wajib ringkasan + verifikasi)
 ├── .github/ISSUE_TEMPLATE/           # Template issue (bug report & feature request)
 ├── SECURITY.md                       # Kebijakan pelaporan kerentanan privat
-├── .editorconfig                     # Standar dasar whitespace & encoding lintas file
+├── .editorconfig                     # Standar dasar whitespace & encoding lintas file (+ gaya ktlint android_studio, issue #3076)
+├── config/detekt/                    # detekt: detekt.yml + baseline.xml temuan lama (issue #3076)
+├── config/ktlint/                    # ktlint: baseline.xml temuan lama (issue #3076)
 ├── CONTRIBUTING.md                   # Panduan kontribusi singkat (baca juga AGENTS.md)
 ├── .githooks/pre-commit              # Hook opsional: check_repo.py --pre-commit
 ├── gradle/libs.versions.toml          # Version catalog — pusat versi dependensi & plugin
@@ -319,7 +322,13 @@ kuat dan tanpa diskusi:
     `ServerSecurity`). Cakupan unit test (JaCoCo) di CI: `jacocoTestReport` +
     `jacocoTestCoverageVerification` (ambang LINE 15%, lihat
     `app/build.gradle.kts` — naikkan seiring bertambahnya test; dijaga `check_repo.py` supaya angka sinkron); ringkasan
-    cakupan dicetak di job summary.
+    cakupan dicetak di job summary. Tools audit Kotlin (issue #3076, meniru
+    streamt): job `audit` di `build.yml` menjalankan detekt + ktlintCheck +
+    Kover (laporan + verify) — temuan lama di baseline `config/detekt/` +
+    `config/ktlint/`, temuan baru menggagalkan job dan menahan publish;
+    OSV-Scanner (`osv-scanner.yml`) memindai CVE dependensi dari lockfile
+    yang dibuat di CI. Versi plugin di katalog (`gradle/libs.versions.toml`),
+    disesuaikan toolchain repo ini (AGP 9.5.3, Gradle 9.9.3).
 13. **Website (`docs/index.html`)**: situs GitHub Pages dari folder `/docs`
     (deploy otomatis oleh `pages-build-deployment` saat push ke `main`).
     Satu file HTML; versi APK/ukur tidak boleh di-hardcode — script di bagian

@@ -126,6 +126,8 @@ jobs:
           # selama langkah ini menunggu — tanpa pengecualian ia menunggu
           # dirinya sendiri selamanya.
           WAJIB="Build APK
+          Audit Kotlin
+          OSV-Scanner
           Verifikasi cepat (tanpa SDK)
           Analyze (java-kotlin)
           Analyze (javascript)
