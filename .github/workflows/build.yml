@@ -369,9 +369,11 @@ jobs:
       # baris dan temuan lama muncul lagi. Baseline segar dibuat
       # SESUDAH cek (gerbang tidak dilemahkan) dan diunggah supaya
       # bisa di-commit apa adanya sesudah perubahan kode.
-      - name: Buat baseline ktlint segar
+      - name: Buat baseline detekt + ktlint segar
         if: always()
-        run: ./gradlew ktlintGenerateBaseline --stacktrace || true
+        run: |
+          ./gradlew detektBaseline --stacktrace || true
+          ./gradlew ktlintGenerateBaseline --stacktrace || true
 
       - name: Unggah laporan audit
         if: always()
@@ -382,6 +384,7 @@ jobs:
             app/build/reports/detekt/
             app/build/reports/ktlint/
             app/build/reports/kover/
+            config/detekt/baseline.xml
             config/ktlint/baseline.xml
           if-no-files-found: ignore
 
