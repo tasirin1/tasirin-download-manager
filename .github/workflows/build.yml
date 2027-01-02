@@ -354,10 +354,14 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fd # v4
-        with:
-          packages: 'platform-tools'
+      # Tanpa android-actions/setup-android: resolusi action itu
+      # gagal dua kali berturut-turut khusus job ini (run Build APK
+      # #2505 dan #2506, "Unable to resolve action ... unable to
+      # find version") padahal pin yang sama jalan di job build.
+      # SDK bawaan runner ubuntu-24.04 dipakai; lisensi diterima
+      # supaya AGP bisa mengunduh platform compileSdk bila perlu.
+      - name: Terima lisensi Android SDK bawaan runner
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Set up Gradle (cache + verifikasi wrapper)
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
