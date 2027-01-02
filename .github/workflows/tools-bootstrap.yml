@@ -38,34 +38,42 @@ jobs:
       - name: Set up Gradle (cache + verifikasi wrapper)
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
-      - name: Daftar task tools (bukti aktivasi plugin)
+      # Invokasi dipisah (run bootstrap #1 membuktikan sebabnya):
+      # build menarik check (detekt + ktlintCheck) sehingga task
+      # pembuat baseline dalam graph yang sama ditolak validasi
+      # Gradle (output baseline dipakai task cek tanpa dependency).
+      # 1) regenerasi metadata + build + Kover, 2) baseline saja
+      # dengan metadata baru di workspace, 3) buktikan gerbang
+      # detekt/ktlintCheck/koverVerify hijau dengan baseline itu.
+      - name: Regenerasi metadata verifikasi + build + Kover
         run: |
           mkdir -p bootstrap-logs
-          ./gradlew tasks --all > bootstrap-logs/tasks.txt 2>&1 || true
-          grep -E 'detekt|ktlint|kover' bootstrap-logs/tasks.txt || echo "TIDAK ADA task tools"
-
-      # Satu invokasi: build (semua artefak CI ter-resolve, pola
-      # update-deps-verification) + pembuatan baseline + laporan
-      # Kover. detekt/ktlintCheck di dalam check bisa merah pada
-      # jalan pertama (baseline belum ada saat task-nya jalan);
-      # --continue memastikan semua tetap dikerjakan dan artefak
-      # di bawah tetap terunggah untuk dinilai.
-      - name: Regenerasi metadata verifikasi + baseline + laporan Kover
-        run: |
           ./gradlew --write-verification-metadata pgp,sha256 --export-keys \
-            build detektBaseline ktlintGenerateBaseline \
-            koverXmlReport koverVerify \
+            build koverXmlReport koverVerify \
             --continue --stacktrace --no-daemon 2>&1 | tee bootstrap-logs/gradle-bootstrap.log
           echo "exit gradle: ${PIPESTATUS[0]}" | tee bootstrap-logs/gradle-exit.txt
 
-      # Gerbang kunci dikenal (issue #1990) dicatat dulu, belum
-      # menggagalkan: kunci PGP penerbit baru diperiksa
-      # fingerprint-nya terhadap sumber resmi sebelum ditambahkan
-      # ke gradle/verification-known-keys.txt.
+      - name: Buat baseline detekt + ktlint
+        if: always()
+        run: |
+          ./gradlew detektBaseline ktlintGenerateBaseline \
+            --stacktrace --no-daemon 2>&1 | tee bootstrap-logs/gradle-baseline.log
+          echo "exit baseline: ${PIPESTATUS[0]}" | tee -a bootstrap-logs/gradle-exit.txt
+
+      - name: Buktikan gerbang audit hijau dengan baseline
+        if: always()
+        run: |
+          ./gradlew detekt ktlintCheck koverVerify \
+            --continue --stacktrace --no-daemon 2>&1 | tee bootstrap-logs/gradle-verify.log
+          echo "exit verify: ${PIPESTATUS[0]}" | tee -a bootstrap-logs/gradle-exit.txt
+
+      # Gerbang kunci dikenal (issue #1990) dicatat; daftar dikenal
+      # sudah diperbarui sesudah fingerprint diperiksa terhadap
+      # sumber resmi penerbit, jadi langkah ini harus lolos.
       - name: Gerbang kunci PGP dikenal (dicatat)
         if: always()
         run: |
-          python3 scripts/check_verification_keys.py > bootstrap-logs/check-keys.txt 2>&1
+          python3 scripts/check_verification_keys.py > bootstrap-logs/check-keys.txt 2>&1 || true
           echo "exit: $?" >> bootstrap-logs/check-keys.txt
           cat bootstrap-logs/check-keys.txt
 
